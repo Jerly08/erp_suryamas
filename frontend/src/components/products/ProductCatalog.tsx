@@ -628,7 +628,7 @@ const ProductCatalog: React.FC = () => {
                   {hasInventory && <Td color={textColor} borderColor={borderColor}>{product.warehouse_location?.name || t('products.table.noLocation')}</Td>}
                   {hasInventory && (
                     <Td borderColor={borderColor}>
-                      {product.is_assembly ? (
+                      {product.is_assembly && !product.production_kind ? (
                         <Text color={mutedTextColor} fontStyle="italic">
                           Tidak Perlu Stok (Auto-Kit)
                         </Text>
@@ -653,9 +653,9 @@ const ProductCatalog: React.FC = () => {
                   )}
                   {hasInventory && (
                     <Td color={warningColor} fontWeight="semibold" borderColor={borderColor}>
-                      {product.is_assembly || product.is_service
+                      {(product.is_assembly && !product.production_kind) || product.is_service
                         ? '-'
-                        : formatCurrencyDetailed((product.stock || 0) * (product.cost_price || product.purchase_price || 0))}
+                        : formatCurrencyDetailed(product.is_assembly ? product.production_value || 0 : (product.stock || 0) * (product.cost_price || product.purchase_price || 0))}
                     </Td>
                   )}
                   <Td color={salePriceColor} fontWeight="semibold" borderColor={borderColor}>{formatCurrencyDetailed(product.sale_price || 0)}</Td>
@@ -988,7 +988,7 @@ const ProductCatalog: React.FC = () => {
                         <Box>
                           <Text fontWeight="semibold" color={labelColor}>Nilai Inventory</Text>
                           <Text fontSize="md" fontWeight="bold" color={warningColor}>
-                            {formatCurrencyDetailed((detailProduct.stock || 0) * (detailProduct.cost_price || detailProduct.purchase_price || 0))}
+                            {formatCurrencyDetailed(detailProduct.is_assembly ? detailProduct.production_value || 0 : (detailProduct.stock || 0) * (detailProduct.cost_price || detailProduct.purchase_price || 0))}
                           </Text>
                         </Box>
                         <Box>

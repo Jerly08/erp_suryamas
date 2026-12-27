@@ -11,6 +11,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // TaxPaymentService handles tax-related payment operations (PPN Input/Output payments)
@@ -70,13 +71,13 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 	defer func() {
 		if r := recover(); r != nil {
 			tx.Rollback()
-			log.Printf("❌ PANIC in CreatePPNPayment: %v", r)
+			panic(r)
 		}
 	}()
 
 	// Get Cash/Bank account
 	var cashBank models.CashBank
-	if err := tx.Preload("Account").First(&cashBank, req.CashBankID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Account").First(&cashBank, req.CashBankID).Error; err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("cash/bank account not found: %v", err)
 	}
@@ -94,6 +95,14 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 		return nil, fmt.Errorf("PPN Keluaran account not found: %v", err)
 	}
 
+	// Remittances from different banks still settle the same VAT liability.
+	// Serialize the balance read and posting on that account.
+	var lockedOutput models.Account
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedOutput, ppnKeluaranAccount.ID).Error; err != nil {
+		tx.Rollback()
+		return nil, fmt.Errorf("failed to lock output VAT account: %w", err)
+	}
+	ppnKeluaranAccount = &lockedOutput
 	ppnMasukanSignedBalance, err := s.resolveTaxAccountBalance(tx, ppnMasukanAccount)
 	if err != nil {
 		tx.Rollback()
@@ -131,7 +140,7 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 	// Validate PPN Terutang
 	if ppnTerutangDec.LessThanOrEqual(decimal.Zero) {
 		tx.Rollback()
-		return nil, fmt.Errorf("tidak ada PPN yang harus dibayar. PPN Terutang: %s (PPN Masukan lebih besar dari PPN Keluaran)", ppnTerutangDec.StringFixed(2))
+		return nil, fmt.Errorf("tidak ada PPN yang harus dibayar. PPN Terutang: %s", ppnTerutangDec.StringFixed(2))
 	}
 
 	// Payment amount = exact PPN Terutang (no rounding to ensure journal balance)
@@ -140,30 +149,56 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 	paymentAmount := paymentAmountDec.InexactFloat64()
 	log.Printf("✅ Full PPN Terutang payment: %s", paymentAmountDec.StringFixed(2))
 
-	// Validate cash/bank balance
-	if decimal.NewFromFloat(cashBank.Balance).LessThan(paymentAmountDec) {
+	// The bank guard recomputes balances from movements. Never let a missing
+	// opening or partial transaction history silently replace the bank balance.
+	if err := validateRemittanceBalance(tx, &cashBank); err != nil {
 		tx.Rollback()
-		return nil, fmt.Errorf("insufficient cash/bank balance. Available: %.2f, Required: %s", cashBank.Balance, paymentAmountDec.StringFixed(2))
+		return nil, err
+	}
+	if decimal.NewFromFloat(cashBank.EffectiveBookBalanceIDR()).LessThan(paymentAmountDec) {
+		tx.Rollback()
+		return nil, fmt.Errorf("insufficient cash/bank balance. Available: %.2f, Required: %s", cashBank.EffectiveBookBalanceIDR(), paymentAmountDec.StringFixed(2))
+	}
+
+	nativeAmount, rate, err := calculatePurchaseNativeOutflow(&cashBank, paymentAmount)
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	nativeDebit := decimal.NewFromFloat(nativeAmount).Round(2)
+	if !nativeDebit.IsPositive() || nativeDebit.GreaterThan(decimal.NewFromFloat(cashBank.Balance).Sub(decimal.NewFromFloat(cashBank.FrozenAmount))) {
+		tx.Rollback()
+		return nil, fmt.Errorf("insufficient cash/bank balance for native debit")
 	}
 
 	// Generate payment code for PPN remittance
 	code := s.generatePaymentCode("SETOR-PPN", tx)
 
-	// Use default system contact (Tax Office)
-	contactID := uint(1)
+	// Contact 1 may be a customer. Keep remittances separate from customer
+	// activity and create the government payee only with the first payment.
+	var payee models.Contact
+	if err := tx.Where("code = ? AND type = ? AND name = ? AND is_active = ?", "TAX-PPN", "VENDOR", "Negara", true).
+		FirstOrCreate(&payee, models.Contact{Code: "TAX-PPN", Name: "Negara", Type: "VENDOR", IsActive: true}).Error; err != nil {
+		tx.Rollback()
+		return nil, fmt.Errorf("failed to resolve PPN payee: %w", err)
+	}
 
 	// Create payment record
 	payment := &models.Payment{
-		Code:        code,
-		ContactID:   contactID,
-		UserID:      userID,
-		Date:        req.Date,
-		Amount:      paymentAmount,
-		Method:      models.PaymentMethodBankTransfer, // Default untuk setor PPN
-		Reference:   req.Reference,
-		Status:      models.PaymentStatusCompleted, // PPN remittance langsung completed
-		Notes:       fmt.Sprintf("Setor PPN - Terutang: %s. %s", ppnTerutangDec.StringFixed(2), req.Notes),
-		PaymentType: models.PaymentTypeTaxPPN,
+		Code:          code,
+		ContactID:     payee.ID,
+		UserID:        userID,
+		Date:          req.Date,
+		Amount:        paymentAmount,
+		NativeAmount:  nativeDebit.InexactFloat64(),
+		Currency:      normalizeCashBankCurrency(cashBank.Currency),
+		ExchangeRate:  rate,
+		BookAmountIDR: paymentAmount,
+		Method:        models.PaymentMethodBankTransfer, // Default untuk setor PPN
+		Reference:     req.Reference,
+		Status:        models.PaymentStatusCompleted, // PPN remittance langsung completed
+		Notes:         fmt.Sprintf("Setor PPN - Terutang: %s. %s", ppnTerutangDec.StringFixed(2), req.Notes),
+		PaymentType:   models.PaymentTypeTaxPPN,
 	}
 	snapshot, snapshotErr := loadCashBankSnapshot(tx, req.CashBankID)
 	if snapshotErr != nil {
@@ -250,31 +285,30 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 	// recalculated by the DB trigger `sync_account_balance_from_ssot` whenever
 	// journal lines are inserted. No manual balance correction needed.
 
-	// Update payment with journal reference
+	if journalResponse.Status != models.SSOTStatusPosted {
+		tx.Rollback()
+		return nil, fmt.Errorf("PPN payment journal has not been posted")
+	}
 	journalEntryID := uint(journalResponse.ID)
 	payment.JournalEntryID = &journalEntryID
-	if err := tx.Save(payment).Error; err != nil {
-		log.Printf("⚠️ Warning: Failed to update payment with journal reference: %v", err)
-	}
-
-	guard := NewCashBankCurrencyGuard(s.db)
-
-	// Update CashBank balance (must sync with Account balance updated by journal)
-	oldCashBankBalance := cashBank.Balance
-	cashBank.Balance -= paymentAmount
-	if err := tx.Save(&cashBank).Error; err != nil {
+	if err := tx.Model(payment).Update("journal_entry_id", journalEntryID).Error; err != nil {
 		tx.Rollback()
-		return nil, fmt.Errorf("failed to update cash/bank balance: %v", err)
+		return nil, fmt.Errorf("failed to link payment journal: %w", err)
 	}
-	log.Printf("🏦 CashBank balance updated: %.2f -> %.2f (-%.2f)", oldCashBankBalance, cashBank.Balance, paymentAmount)
 
-	// Create CashBankTransaction record for audit trail
+	// Write one movement. Database triggers and the guard sync balances from
+	// the same history, without a separate write using a stale bank snapshot.
+	after := decimal.NewFromFloat(cashBank.Balance).Sub(nativeDebit)
+	guard := NewCashBankCurrencyGuard(tx)
 	cashBankTx := &models.CashBankTransaction{
 		CashBankID:      cashBank.ID,
 		ReferenceType:   "PAYMENT",
 		ReferenceID:     payment.ID,
-		Amount:          -paymentAmount, // Negative = outflow
-		BalanceAfter:    cashBank.Balance,
+		Amount:          -nativeDebit.InexactFloat64(),
+		Currency:        payment.Currency,
+		ExchangeRate:    rate,
+		BookAmountIDR:   -paymentAmount,
+		BalanceAfter:    after.InexactFloat64(),
 		TransactionDate: payment.Date,
 		Notes:           fmt.Sprintf("Setor PPN ke Negara - %s", payment.Code),
 	}
@@ -282,11 +316,21 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 		tx.Rollback()
 		return nil, fmt.Errorf("failed to create cash/bank transaction: %v", err)
 	}
-	log.Printf("✅ CashBankTransaction recorded: Amount=%.2f, BalanceAfter=%.2f", -paymentAmount, cashBank.Balance)
+	log.Printf("✅ CashBankTransaction recorded: Amount=%.2f, BalanceAfter=%.2f", cashBankTx.Amount, cashBankTx.BalanceAfter)
 
 	if err := guard.EnforceAfterTransaction(tx, cashBank.ID); err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("failed to enforce cash/bank currency invariant after tax payment: %v", err)
+	}
+
+	var updatedBank models.CashBank
+	if err := tx.First(&updatedBank, cashBank.ID).Error; err != nil {
+		tx.Rollback()
+		return nil, fmt.Errorf("failed to verify remittance balance: %w", err)
+	}
+	if err := validateRemittanceBalance(tx, &updatedBank); err != nil {
+		tx.Rollback()
+		return nil, err
 	}
 
 	// Commit transaction
@@ -302,6 +346,34 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 	}
 
 	return payment, nil
+}
+
+func validateRemittanceBalance(tx *gorm.DB, bank *models.CashBank) error {
+	var totals struct {
+		Native decimal.Decimal
+		Book   decimal.Decimal
+		Ledger decimal.Decimal
+	}
+	err := tx.Raw(`
+		SELECT COALESCE(SUM(amount), 0) AS native,
+		       COALESCE(SUM(book_amount_id_r), 0) AS book,
+		       (SELECT COALESCE(SUM(l.debit_amount - l.credit_amount), 0)
+		        FROM unified_journal_lines l JOIN unified_journal_ledger j ON j.id = l.journal_id
+		        WHERE l.account_id = ? AND j.status = 'POSTED' AND j.deleted_at IS NULL) AS ledger
+		FROM cash_bank_transactions WHERE cash_bank_id = ? AND deleted_at IS NULL`,
+		bank.AccountID, bank.ID).Scan(&totals).Error
+	if err != nil {
+		return fmt.Errorf("failed to verify bank balance: %w", err)
+	}
+	if !bank.IsForeignCurrency() {
+		totals.Book = totals.Native
+	}
+	if !totals.Native.Round(2).Equal(decimal.NewFromFloat(bank.Balance)) ||
+		!totals.Book.Round(2).Equal(decimal.NewFromFloat(bank.EffectiveBookBalanceIDR())) ||
+		!totals.Ledger.Round(2).Equal(totals.Book.Round(2)) {
+		return fmt.Errorf("saldo bank, mutasi dan buku besar belum cocok untuk %s. Periksa saldo awal dan rekonsiliasi sebelum menyetor PPN", bank.Code)
+	}
+	return nil
 }
 
 // generatePaymentCode generates unique payment code with prefix

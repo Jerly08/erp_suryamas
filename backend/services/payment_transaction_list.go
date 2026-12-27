@@ -73,10 +73,9 @@ type paymentTransactionIndexRow struct {
 	IsInvoiceReceipt bool      `gorm:"column:is_invoice_receipt"`
 }
 
-// paymentTransactionUnionSQL returns a neutral, paginated index over two
-// distinct ledgers: generic payments and invoice receipts from sale_payments.
-// The latter stays a separate model so the list cannot create duplicate cash
-// movements or duplicate payment journals.
+// Invoice history also contains a mirror for each allocated receipt. Exclude
+// only verified mirrors before filtering, counting and paginating. Independent
+// installments can share the same date, amount and invoice.
 const paymentTransactionUnionSQL = `
 SELECT
 	'PAYMENT' AS record_type,
@@ -244,7 +243,14 @@ SELECT
 FROM sale_payments sp
 JOIN sales s ON s.id = sp.sale_id AND s.deleted_at IS NULL
 LEFT JOIN contacts c ON c.id = s.customer_id AND c.deleted_at IS NULL
-WHERE sp.deleted_at IS NULL`
+WHERE sp.deleted_at IS NULL
+	AND NOT EXISTS (
+		SELECT 1
+		FROM payment_allocations pa
+		JOIN payments p ON p.id = pa.payment_id AND p.deleted_at IS NULL
+		WHERE pa.invoice_id = sp.sale_id
+			AND sp.reference = 'Payment ID: ' || CAST(pa.payment_id AS TEXT)
+	)`
 
 // ListPaymentTransactions reads payment activity from its real sources. It is
 // intentionally a read model: no record is created, converted, or re-posted.

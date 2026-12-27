@@ -3,8 +3,11 @@ package controllers
 import (
 	"app-sistem-akuntansi/models"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -12,6 +15,50 @@ import (
 
 type BOMController struct {
 	DB *gorm.DB
+}
+
+// Nested production consumes stocked intermediate products (never a virtual kit).
+// Serialize BOM edits so concurrent revisions cannot introduce cycles.
+func validateProductionBOM(tx *gorm.DB, target models.Product, payload models.BOMCreateRequest) error {
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("LOCK TABLE boms IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+			return err
+		}
+	}
+	seen := map[uint]bool{}
+	for _, line := range payload.Items {
+		if seen[line.ComponentProductID] || line.ComponentProductID == target.ID {
+			return errBOMAssemblyComponent
+		}
+		seen[line.ComponentProductID] = true
+		var p models.Product
+		if err := tx.First(&p, line.ComponentProductID).Error; err != nil {
+			return err
+		}
+		if p.IsService || p.IsKit() || !p.IsActive || (p.IsProduced() && !target.IsProduced()) {
+			return errBOMAssemblyComponent
+		}
+		if line.RequirementQuantity < 0.01 || math.Abs(line.RequirementQuantity*100-math.Round(line.RequirementQuantity*100)) > 0.000001 {
+			return fmt.Errorf("maksimal dua desimal dalam satuan stok")
+		}
+		if line.BaseUnit != "" && !strings.EqualFold(line.BaseUnit, p.Unit) {
+			return fmt.Errorf("gunakan satuan stok %s untuk %s", p.Unit, p.Name)
+		}
+		if p.IsProduced() {
+			var cycle bool
+			if err := tx.Raw(`WITH RECURSIVE parts(id) AS (
+       SELECT CAST(? AS bigint) UNION
+       SELECT i.component_product_id FROM parts p JOIN boms b ON b.target_product_id=p.id
+       JOIN bom_items i ON b.id=i.bom_id WHERE b.deleted_at IS NULL AND i.deleted_at IS NULL
+     ) SELECT EXISTS(SELECT 1 FROM parts WHERE id=?)`, p.ID, target.ID).Scan(&cycle).Error; err != nil {
+				return err
+			}
+			if cycle {
+				return errBOMAssemblyComponent
+			}
+		}
+	}
+	return nil
 }
 
 var errBOMAssemblyComponent = errors.New("assembly product cannot be used as bom component")
@@ -103,6 +150,9 @@ func (bc *BOMController) CreateBOM(c *gin.Context) {
 	}
 
 	err = bc.DB.Transaction(func(tx *gorm.DB) error {
+		if err := validateProductionBOM(tx, targetProduct, payload); err != nil {
+			return err
+		}
 		// Calculate total cost from items
 		var totalCost float64 = 0
 		var items []models.BOMItem
@@ -114,13 +164,26 @@ func (bc *BOMController) CreateBOM(c *gin.Context) {
 				return err
 			}
 
-			if componentProduct.IsAssembly {
+			if componentProduct.IsKit() {
 				return errBOMAssemblyComponent
 			}
 
 			// Always use DB price — never trust frontend-supplied unit_price
 			// This prevents price manipulation via raw API requests
 			actualUnitPrice := componentProduct.PurchasePrice
+			if targetProduct.IsProduced() && componentProduct.CostPrice > 0 {
+				actualUnitPrice = componentProduct.CostPrice
+			}
+			if componentProduct.IsProduced() {
+				actualUnitPrice = componentProduct.CostPrice
+				if actualUnitPrice == 0 {
+					var sub models.BOM
+					if err := tx.Where("target_product_id=?", componentProduct.ID).First(&sub).Error; err != nil {
+						return fmt.Errorf("BOM subrakitan %s belum ada", componentProduct.Code)
+					}
+					actualUnitPrice = sub.TotalCost
+				}
+			}
 			itemTotalCost := itemPayload.RequirementQuantity * actualUnitPrice
 			totalCost += itemTotalCost
 
@@ -128,7 +191,7 @@ func (bc *BOMController) CreateBOM(c *gin.Context) {
 				ComponentProductID:  itemPayload.ComponentProductID,
 				CategoryStr:         itemPayload.CategoryStr,
 				BaseQuantity:        float64(componentProduct.Stock), // snapshot stok saat BOM dibuat
-				BaseUnit:            itemPayload.BaseUnit,
+				BaseUnit:            componentProduct.Unit,
 				Notes:               itemPayload.Notes,
 				UnitPrice:           actualUnitPrice, // dari DB, bukan dari frontend
 				RequirementQuantity: itemPayload.RequirementQuantity,
@@ -161,7 +224,10 @@ func (bc *BOMController) CreateBOM(c *gin.Context) {
 			return err
 		}
 
-		// Update target product's cost price to match BOM unit cost
+		// Only legacy virtual kits derive their cost from the template.
+		if targetProduct.IsProduced() {
+			return nil
+		}
 		if err := tx.Model(&targetProduct).Updates(map[string]interface{}{
 			"cost_price":     totalCost,
 			"purchase_price": totalCost,
@@ -174,7 +240,7 @@ func (bc *BOMController) CreateBOM(c *gin.Context) {
 
 	if err != nil {
 		if errors.Is(err, errBOMAssemblyComponent) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Assembly products cannot be used as BOM components"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid, duplicate or cyclic component. Use stocked components only."})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create BOM: " + err.Error()})
@@ -231,6 +297,9 @@ func (bc *BOMController) UpdateBOM(c *gin.Context) {
 	}
 
 	err = bc.DB.Transaction(func(tx *gorm.DB) error {
+		if err := validateProductionBOM(tx, targetProduct, payload); err != nil {
+			return err
+		}
 		// Delete old items first
 		if err := tx.Where("bom_id = ?", id).Delete(&models.BOMItem{}).Error; err != nil {
 			return err
@@ -247,12 +316,25 @@ func (bc *BOMController) UpdateBOM(c *gin.Context) {
 				return err
 			}
 
-			if componentProduct.IsAssembly {
+			if componentProduct.IsKit() {
 				return errBOMAssemblyComponent
 			}
 
 			// Always use DB price — never trust frontend-supplied unit_price
 			actualUnitPrice := componentProduct.PurchasePrice
+			if targetProduct.IsProduced() && componentProduct.CostPrice > 0 {
+				actualUnitPrice = componentProduct.CostPrice
+			}
+			if componentProduct.IsProduced() {
+				actualUnitPrice = componentProduct.CostPrice
+				if actualUnitPrice == 0 {
+					var sub models.BOM
+					if err := tx.Where("target_product_id=?", componentProduct.ID).First(&sub).Error; err != nil {
+						return fmt.Errorf("BOM subrakitan %s belum ada", componentProduct.Code)
+					}
+					actualUnitPrice = sub.TotalCost
+				}
+			}
 			itemTotalCost := itemPayload.RequirementQuantity * actualUnitPrice
 			totalCost += itemTotalCost
 
@@ -261,7 +343,7 @@ func (bc *BOMController) UpdateBOM(c *gin.Context) {
 				ComponentProductID:  itemPayload.ComponentProductID,
 				CategoryStr:         itemPayload.CategoryStr,
 				BaseQuantity:        float64(componentProduct.Stock),
-				BaseUnit:            itemPayload.BaseUnit,
+				BaseUnit:            componentProduct.Unit,
 				Notes:               itemPayload.Notes,
 				UnitPrice:           actualUnitPrice,
 				RequirementQuantity: itemPayload.RequirementQuantity,
@@ -285,6 +367,7 @@ func (bc *BOMController) UpdateBOM(c *gin.Context) {
 
 		// Update BOM header
 		if err := tx.Model(&existingBOM).Updates(map[string]interface{}{
+			"revision":          gorm.Expr("revision + 1"),
 			"code":              payload.Code,
 			"target_product_id": payload.TargetProductID,
 			"target_quantity":   payload.TargetQuantity,
@@ -295,7 +378,10 @@ func (bc *BOMController) UpdateBOM(c *gin.Context) {
 			return err
 		}
 
-		// Update target product's cost price to match BOM unit cost
+		// Only legacy virtual kits derive their cost from the template.
+		if targetProduct.IsProduced() {
+			return nil
+		}
 		if err := tx.Model(&targetProduct).Updates(map[string]interface{}{
 			"cost_price":     totalCost,
 			"purchase_price": totalCost,
@@ -308,7 +394,7 @@ func (bc *BOMController) UpdateBOM(c *gin.Context) {
 
 	if err != nil {
 		if errors.Is(err, errBOMAssemblyComponent) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Assembly products cannot be used as BOM components"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid, duplicate or cyclic component. Use stocked components only."})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update BOM: " + err.Error()})

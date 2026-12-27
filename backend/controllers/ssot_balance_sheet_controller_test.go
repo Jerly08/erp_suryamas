@@ -144,4 +144,14 @@ func TestGenerateSSOTBalanceSheet_KeepsCurrentYearEarningsAfterPriorClosing(t *t
 	require.InDelta(t, 190.0, response.Data.Assets.TotalAssets, 0.0001)
 	require.InDelta(t, 190.0, response.Data.TotalLiabilitiesAndEquity, 0.0001)
 	require.InDelta(t, 190.0, response.Data.Equity.TotalEquity, 0.0001)
+
+	// Immediately after closing, income is zero. A stale account cache must
+	// neither restore prior earnings nor pull the March sale into January.
+	mustExec("UPDATE accounts SET balance = 999 WHERE id = 4")
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/balance-sheet?as_of_date=2026-01-31", nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.True(t, response.Data.IsBalanced)
+	require.InDelta(t, 140.0, response.Data.Equity.TotalEquity, 0.0001)
 }

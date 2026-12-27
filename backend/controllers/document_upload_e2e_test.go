@@ -230,18 +230,20 @@ func TestPurchaseRequestRealizationDocumentUploadE2E(t *testing.T) {
 	require.NoError(t, db.Create(&requester).Error)
 
 	pr := models.PurchaseRequest{
-		PRNumber:                 "PR-E2E-REALIZATION",
-		RequesterID:              requester.ID,
-		Department:               "HR",
-		Title:                    "Billing realisasi BPJS",
-		TotalEstimatedAmount:     1200000,
-		Status:                   models.PRStatusApproved,
-		CurrentApprovalStage:     models.PRApprovalStageFinalized,
-		ApprovalRevision:         1,
-		FinanceStaffApprovedBy:   &requester.ID,
-		FinanceManagerApprovedBy: &requester.ID,
-		ApprovedBy:               &requester.ID,
-		ApprovedAt:               ptrTime(time.Now()),
+		PRNumber:                    "PR-E2E-REALIZATION",
+		RequiresRealizationDocument: true,
+		RealizationStatus:           models.PRRealizationStatusAwaitingUpload,
+		RequesterID:                 requester.ID,
+		Department:                  "HR",
+		Title:                       "Billing realisasi BPJS",
+		TotalEstimatedAmount:        1200000,
+		Status:                      models.PRStatusApproved,
+		CurrentApprovalStage:        models.PRApprovalStageFinalized,
+		ApprovalRevision:            1,
+		FinanceStaffApprovedBy:      &requester.ID,
+		FinanceManagerApprovedBy:    &requester.ID,
+		ApprovedBy:                  &requester.ID,
+		ApprovedAt:                  ptrTime(time.Now()),
 		Items: []models.PurchaseRequestItem{
 			{
 				ItemName:            "Billing BPJS",

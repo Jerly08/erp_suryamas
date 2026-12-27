@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"gorm.io/gorm/clause"
 )
 
 // ProductImageFixMigration fixes issues with product image uploads
@@ -66,7 +67,10 @@ func ProductImageFixMigration(db *gorm.DB) {
 
 	// Use a session with silent logging for the migration record creation to avoid cluttering logs
 	silentDBCreate := db.Session(&gorm.Session{Logger: db.Logger.LogMode(logger.Silent)}) // Silent mode
-	if err := silentDBCreate.Create(&migrationRecord).Error; err != nil {
+	if err := silentDBCreate.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "migration_id"}},
+		DoUpdates: clause.Assignments(map[string]interface{}{"deleted_at": nil}),
+	}).Create(&migrationRecord).Error; err != nil {
 		// Check if this is just a duplicate key constraint (normal scenario during concurrent runs)
 		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "uni_migration_records_migration_id") {
 			log.Printf("ℹ️  Migration record '%s' already exists - this happens when multiple processes start simultaneously", migrationID)

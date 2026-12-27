@@ -100,7 +100,7 @@ var DefaultAccountMappings = map[AccountType]AccountMapping{
 		Description: "Accounts payable",
 	},
 	AccountTypePPNPayable: {
-		Codes:       []string{"2102-001", "2103", "2105"},
+		Codes:       []string{"2102-001", "2103"},
 		Names:       []string{"PPN Keluaran", "PPN Payable", "Pajak Keluaran", "Sales Tax"},
 		AccountType: models.AccountTypeLiability,
 		Description: "PPN payable (output tax)",
@@ -142,6 +142,9 @@ func NewAccountResolver(db *gorm.DB) *AccountResolver {
 
 // GetAccount resolves account by type with fallback logic
 func (ar *AccountResolver) GetAccount(accountType AccountType) (*models.Account, error) {
+	if accountType == AccountTypePPNPayable {
+		return (&TaxAccountHelper{db: ar.db}).GetSalesOutputVATAccount(ar.db)
+	}
 	// Check cache first
 	if account := ar.getFromCache(string(accountType)); account != nil {
 		return account, nil

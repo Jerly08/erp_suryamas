@@ -465,7 +465,7 @@ func (s *SalesJournalServiceSSOT) CreateSalesJournal(sale *models.Sale, tx *gorm
 	// Load sale items with products to calculate COGS
 	var saleWithItems models.Sale
 	if err := dbToUse.Preload("SaleItems.Product").First(&saleWithItems, sale.ID).Error; err != nil {
-		log.Printf("⚠️ Failed to load sale items for COGS calculation: %v", err)
+		return fmt.Errorf("load sale items for COGS: %w", err)
 	} else {
 		// ========================================
 		// COGS & INVENTORY (ONLY FOR TRADING/MANUFACTURING)
@@ -479,10 +479,15 @@ func (s *SalesJournalServiceSSOT) CreateSalesJournal(sale *models.Sale, tx *gorm
 		}
 
 		if isServiceCompany {
+			for _, line := range saleWithItems.SaleItems {
+				if line.Product.IsProduced() {
+					return fmt.Errorf("production inventory requires inventory accounting")
+				}
+			}
 			log.Printf("ℹ️ [COGS] Service company detected, skipping COGS & Inventory entries entirely for Sale #%d", sale.ID)
 		} else {
 			var totalCOGS decimal.Decimal
-			var inventoryCOGS decimal.Decimal
+			var inventoryCOGS, producedCOGS decimal.Decimal
 			var backorderCOGS decimal.Decimal
 			var cogsDetails []string
 
@@ -504,6 +509,15 @@ func (s *SalesJournalServiceSSOT) CreateSalesJournal(sale *models.Sale, tx *gorm
 					continue
 				}
 
+				if item.Product.IsProduced() {
+					cost := decimal.NewFromFloat(item.ActualCOGSAmount)
+					if !cost.IsPositive() {
+						return fmt.Errorf("missing production value")
+					}
+					producedCOGS = producedCOGS.Add(cost)
+					totalCOGS = totalCOGS.Add(cost)
+					continue
+				}
 				// Calculate COGS: Quantity × Cost Price
 				estimatedUnitCost := item.EstimatedUnitCost
 				if estimatedUnitCost <= 0 {
@@ -540,6 +554,9 @@ func (s *SalesJournalServiceSSOT) CreateSalesJournal(sale *models.Sale, tx *gorm
 				var cogsErr error
 				var invErr error
 				if accountErr != nil {
+					if producedCOGS.IsPositive() {
+						return accountErr
+					}
 					cogsErr = accountErr
 				}
 
@@ -556,6 +573,13 @@ func (s *SalesJournalServiceSSOT) CreateSalesJournal(sale *models.Sale, tx *gorm
 						Description:  fmt.Sprintf("HPP - %s", sale.InvoiceNumber),
 					})
 
+					if producedCOGS.IsPositive() {
+						accountID, err := productionAccount(dbToUse, productionFinished)
+						if err != nil {
+							return err
+						}
+						lines = append(lines, SalesJournalLineRequest{AccountID: accountID, CreditAmount: producedCOGS, Description: "Persediaan hasil produksi - " + sale.InvoiceNumber})
+					}
 					if !inventoryCOGS.IsZero() {
 						lines = append(lines, SalesJournalLineRequest{
 							AccountID:    uint64(inventoryAccount.ID),

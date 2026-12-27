@@ -65,12 +65,19 @@ func isPurchaseInputVATAccountAllowed(account *models.Account) bool {
 	return accountType == models.AccountTypeAsset || accountType == models.AccountTypeLiability
 }
 
-func isSalesOutputVATAccountAllowed(account *models.Account) bool {
-	if account == nil {
+// IsSalesOutputVATAccountAllowed excludes unrelated liabilities such as customer advances.
+// Custom charts may use a different code, but the account must identify output VAT.
+func IsSalesOutputVATAccountAllowed(account *models.Account) bool {
+	if !accountMatchesRole(account, []string{models.AccountTypeLiability}) || account.DeletedAt.Valid {
 		return false
 	}
-
-	return strings.EqualFold(strings.TrimSpace(account.Type), models.AccountTypeLiability)
+	name := strings.Join(strings.Fields(strings.ToUpper(account.Name)), " ")
+	for _, label := range []string{"PPN KELUARAN", "PPN OUTPUT", "PPN PAYABLE", "PAJAK KELUARAN", "OUTPUT VAT", "VAT OUTPUT", "PAJAK PERTAMBAHAN NILAI KELUARAN"} {
+		if strings.Contains(name, label) {
+			return true
+		}
+	}
+	return false
 }
 
 func isPurchaseWithholdingPayableAccountAllowed(account *models.Account) bool {
@@ -281,12 +288,12 @@ func (h *TaxAccountHelper) GetSalesOutputVATAccount(tx *gorm.DB) (*models.Accoun
 	settings, err := h.loadFreshSettings(tx)
 	if err != nil {
 		log.Printf("WARNING [TaxAccountHelper] Failed to load tax settings for PPN Keluaran, using fallback: %v", err)
-		return h.getFirstAvailableValidSalesOutputVATAccount(tx, "2103", "2102-001")
+		return h.getFirstAvailableValidSalesOutputVATAccount(tx, "2102-001", "2103")
 	}
 
 	if settings.SalesOutputVATAccountID > 0 {
 		if account, loadErr := h.loadConfiguredAccount(tx, settings.SalesOutputVATAccountID); loadErr == nil {
-			if isSalesOutputVATAccountAllowed(account) {
+			if IsSalesOutputVATAccountAllowed(account) {
 				log.Printf("INFO [TaxAccountHelper] Using configured PPN Keluaran account: %s (%s)", account.Code, account.Name)
 				return account, nil
 			}
@@ -305,8 +312,8 @@ func (h *TaxAccountHelper) GetSalesOutputVATAccount(tx *gorm.DB) (*models.Accoun
 		}
 	}
 
-	log.Printf("WARNING [TaxAccountHelper] PPN Keluaran account not configured, using fallback (2103/2102-001)")
-	return h.getFirstAvailableValidSalesOutputVATAccount(tx, "2103", "2102-001")
+	log.Printf("WARNING [TaxAccountHelper] PPN Keluaran account not configured, using fallback (2102-001/2103)")
+	return h.getFirstAvailableValidSalesOutputVATAccount(tx, "2102-001", "2103")
 }
 
 // GetSalesShippingRevenueAccount returns the configured shipping revenue
@@ -380,11 +387,11 @@ func (h *TaxAccountHelper) getFirstAvailableValidSalesOutputVATAccount(tx *gorm.
 	var lastErr error
 	for _, code := range codes {
 		account, err := h.getAccountByCode(tx, code)
-		if err == nil && isSalesOutputVATAccountAllowed(account) {
+		if err == nil && IsSalesOutputVATAccountAllowed(account) {
 			return account, nil
 		}
 		if err == nil {
-			lastErr = fmt.Errorf("account %s has invalid type %s for sales output VAT", account.Code, account.Type)
+			lastErr = fmt.Errorf("account %s (%s) is not a valid sales output VAT account", account.Code, account.Name)
 			continue
 		}
 		lastErr = err

@@ -37,6 +37,8 @@ func newConfirmedSaleCreditConversionFixture(t *testing.T) confirmedSaleCreditCo
 		&models.InvoiceType{},
 		&models.Product{},
 		&models.Sale{},
+		&models.SaleReturn{},
+		&models.SaleReturnItem{},
 		&models.SaleItem{},
 		&models.SalePayment{},
 		&models.SalePaymentSchedule{},

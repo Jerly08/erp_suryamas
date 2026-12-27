@@ -31,6 +31,9 @@ func (s *SSOTBalanceSheetService) loadConfiguredVATAccountIDs() (uint, uint) {
 		return 0, 0
 	}
 
+	if !IsSalesOutputVATAccountAllowed(&settings.SalesOutputVATAccount) {
+		return settings.PurchaseInputVATAccountID, 0
+	}
 	return settings.PurchaseInputVATAccountID, settings.SalesOutputVATAccountID
 }
 
@@ -47,7 +50,6 @@ func isSalesOutputVATAccount(accountID uint, code, name string, configuredID uin
 	lowerName := strings.ToLower(name)
 	return (configuredID != 0 && accountID == configuredID) ||
 		strings.Contains(lowerName, "ppn keluaran") ||
-		code == "2103" ||
 		strings.HasPrefix(code, "2102-001")
 }
 
@@ -389,97 +391,55 @@ func (s *SSOTBalanceSheetService) calculateNetIncome(asOfDate string) float64 {
 		log.Printf("calculateNetIncome current earnings window: beginning to %s", asOfDate)
 	}
 
-	// Helper to check for account types including localized names
-	// Revenue: REVENUE, PENDAPATAN%
-	// Expense: EXPENSE, BEBAN%
-
-	// Use ILIKE for case-insensitive matching.
-	// NOTE: is_header filter is kept to exclude header accounts from direct balance calculation.
-	// Header accounts should have their balances rolled up into child accounts.
-	// If header accounts have orphan balances, those need to be fixed in the chart of accounts.
-	// Net Income = Revenue - Expenses
-	// Revenue (credit normal): credit_amount - debit_amount = positive income
-	// Expense (debit normal): SUBTRACT from income, so use: -(debit_amount - credit_amount) = credit_amount - debit_amount
-	// Both use (credit - debit), so we can simplify:
-	//   Revenue accounts contribute positive (credit > debit)
-	//   Expense accounts contribute negative (debit > credit, so credit - debit is negative)
+	// Include posted closing and reversal lines. In migrated ledgers without
+	// period metadata, the closing lines clear prior earnings exactly once.
+	// A legitimate zero result must never be replaced by cached balances.
 	query := strings.Replace(`
-		SELECT 
-			COALESCE(SUM(
-				CASE 
-					WHEN TRIM(a.type) ILIKE 'REVENUE' OR TRIM(a.type) ILIKE 'PENDAPATAN%' THEN 
-						COALESCE(ujl.credit_amount, 0) - COALESCE(ujl.debit_amount, 0)
-					WHEN TRIM(a.type) ILIKE 'EXPENSE' OR TRIM(a.type) ILIKE 'BEBAN%' THEN 
-						COALESCE(ujl.credit_amount, 0) - COALESCE(ujl.debit_amount, 0)
-					ELSE 0
-				END
-			), 0) as net_income
+		SELECT COALESCE(SUM(ujl.credit_amount - ujl.debit_amount), 0) AS net_income
 		FROM accounts a
-		INNER JOIN unified_journal_lines ujl ON ujl.account_id = a.id
-		INNER JOIN unified_journal_ledger uje ON uje.id = ujl.journal_id
+		JOIN unified_journal_lines ujl ON ujl.account_id = a.id
+		JOIN unified_journal_ledger uje ON uje.id = ujl.journal_id
 		WHERE uje.status = 'POSTED' AND uje.deleted_at IS NULL
-		AND DATE(uje.entry_date) <= ?
-		__WINDOW_FILTER__
-		AND UPPER(COALESCE(uje.source_type, '')) NOT IN ('CLOSING', 'REVERSAL')
-	AND COALESCE(a.is_header, false) = false
-	AND (
-		TRIM(a.type) ILIKE 'REVENUE' OR TRIM(a.type) ILIKE 'PENDAPATAN%' OR 
-		TRIM(a.type) ILIKE 'EXPENSE' OR TRIM(a.type) ILIKE 'BEBAN%'
-	)
-	AND a.deleted_at IS NULL
+		  AND DATE(uje.entry_date) <= ?
+		  __WINDOW_FILTER__
+		  AND COALESCE(a.is_header, false) = false AND a.deleted_at IS NULL
+		  AND (UPPER(TRIM(a.type)) IN ('REVENUE', 'EXPENSE')
+		    OR UPPER(TRIM(a.type)) LIKE 'PENDAPATAN%'
+		    OR UPPER(TRIM(a.type)) LIKE 'BEBAN%')
 	`, "__WINDOW_FILTER__", windowFilter, 1)
 
 	if err := s.db.Raw(query, queryArgs...).Scan(&row).Error; err == nil {
-		netIncome = row.NetIncome
-		log.Printf("Net Income calculated from SSOT: %.2f", netIncome)
-	} else {
-		log.Printf("Failed to get net income from SSOT, checking fallbacks: %v", err)
-	}
-
-	// If SSOT returned zero and tables might be empty, try legacy journals fallback
-	if netIncome == 0 {
-		var legacy niRow
-		legacyQuery := strings.Replace(`
-			SELECT 
-				COALESCE(SUM(
-					CASE 
-						WHEN TRIM(a.type) ILIKE 'REVENUE' OR TRIM(a.type) ILIKE 'PENDAPATAN%' THEN 
-							COALESCE(jl.credit_amount, 0) - COALESCE(jl.debit_amount, 0)
-						WHEN TRIM(a.type) ILIKE 'EXPENSE' OR TRIM(a.type) ILIKE 'BEBAN%' THEN 
-							COALESCE(jl.credit_amount, 0) - COALESCE(jl.debit_amount, 0)
-						ELSE 0
-					END
-				), 0) as net_income
-			FROM accounts a
-			INNER JOIN journal_lines jl ON jl.account_id = a.id
-			INNER JOIN journal_entries je ON je.id = jl.journal_entry_id
-			WHERE je.status = 'POSTED' AND je.deleted_at IS NULL
-			AND je.entry_date <= ?
-			__WINDOW_FILTER__
-			AND COALESCE(a.is_header, false) = false
-			AND (
-				TRIM(a.type) ILIKE 'REVENUE' OR TRIM(a.type) ILIKE 'PENDAPATAN%' OR 
-				TRIM(a.type) ILIKE 'EXPENSE' OR TRIM(a.type) ILIKE 'BEBAN%'
-			)
-			AND a.deleted_at IS NULL`, "__WINDOW_FILTER__", strings.ReplaceAll(windowFilter, "DATE(uje.entry_date)", "DATE(je.entry_date)"), 1)
-		if err := s.db.Raw(legacyQuery, queryArgs...).Scan(&legacy).Error; err == nil {
-			netIncome = legacy.NetIncome
-			log.Printf("Net Income from legacy journals: %.2f", netIncome)
-		} else {
-			// Fallback to accounts table balances as last resort
-			var revenue, expense float64
-			if err := s.db.Raw(`SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE (TRIM(type) ILIKE 'REVENUE' OR TRIM(type) ILIKE 'PENDAPATAN%') AND deleted_at IS NULL`).Scan(&revenue).Error; err != nil {
-				log.Printf("Failed to scan fallback revenue: %v", err)
-			}
-			if err := s.db.Raw(`SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE (TRIM(type) ILIKE 'EXPENSE' OR TRIM(type) ILIKE 'BEBAN%') AND deleted_at IS NULL`).Scan(&expense).Error; err != nil {
-				log.Printf("Failed to scan fallback expense: %v", err)
-			}
-			netIncome = revenue - expense
-			log.Printf("Net Income from fallback (Accounts Table) - Revenue: %.2f, Expense: %.2f, Net: %.2f", revenue, expense, netIncome)
+		if row.NetIncome != 0 || currentWindowStart != nil {
+			return row.NetIncome
 		}
+		var hasPosted bool
+		if err := s.db.Raw(`SELECT EXISTS (SELECT 1 FROM unified_journal_ledger
+			WHERE status = 'POSTED' AND deleted_at IS NULL AND DATE(entry_date) <= ?)`, asOfDate).Scan(&hasPosted).Error; err != nil || hasPosted {
+			return 0
+		}
+	} else {
+		log.Printf("Failed to get net income from SSOT: %v", err)
 	}
 
-	log.Printf("calculateNetIncome END - Final Result: %.2f", netIncome)
+	// Older installations may only have legacy journal entries.
+	legacyQuery := strings.NewReplacer(
+		"unified_journal_lines", "journal_lines",
+		"unified_journal_ledger", "journal_entries",
+		"ujl.journal_id", "ujl.journal_entry_id",
+	).Replace(query)
+	var legacy niRow
+	if err := s.db.Raw(legacyQuery, queryArgs...).Scan(&legacy).Error; err == nil {
+		return legacy.NetIncome
+	}
+
+	// Preserve the account-only fallback for installations without journal data.
+	if err := s.db.Raw(`SELECT COALESCE(SUM(CASE
+		WHEN UPPER(TRIM(type)) = 'REVENUE' OR UPPER(TRIM(type)) LIKE 'PENDAPATAN%' THEN balance
+		WHEN UPPER(TRIM(type)) = 'EXPENSE' OR UPPER(TRIM(type)) LIKE 'BEBAN%' THEN -balance
+		ELSE 0 END), 0) AS net_income
+		FROM accounts WHERE deleted_at IS NULL AND COALESCE(is_header, false) = false`).Scan(&netIncome).Error; err != nil {
+		log.Printf("Failed to scan fallback net income: %v", err)
+	}
 	return netIncome
 }
 

@@ -1519,13 +1519,27 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 		item := &sale.SaleItems[idx]
 
 		var product models.Product
-		if err := tx.First(&product, item.ProductID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, item.ProductID).Error; err != nil {
 			tx.Rollback()
 			return nil, fmt.Errorf("failed to load product %d: %v", item.ProductID, err)
 		}
 
 		snapshot := buildSaleItemFulfillmentSnapshotWithRemainingStock(&product, item.Quantity, remainingProductStock)
-		if item.EstimatedUnitCost > 0 {
+		if product.IsProduced() {
+			if snapshot.backorderQuantity > 0 || item.Quantity <= 0 || s.stockService == nil || s.salesJournalServiceSSOT == nil {
+				tx.Rollback()
+				return nil, fmt.Errorf("selesaikan penerimaan produksi %s sebelum membuat invoice", product.Code)
+			}
+			after := remainingProductStock[product.ID] + product.ReservedProduction
+			cost := productionStockValue(&product, after+item.Quantity).Sub(productionStockValue(&product, after))
+			if !cost.IsPositive() {
+				tx.Rollback()
+				return nil, fmt.Errorf("nilai produksi %s kosong", product.Code)
+			}
+			snapshot.estimatedUnitCost = cost.DivRound(decimal.NewFromInt(int64(item.Quantity)), 2).InexactFloat64()
+			snapshot.actualCOGSAmount = cost.InexactFloat64()
+			snapshot.estimatedCOGSAmount = snapshot.actualCOGSAmount
+		} else if item.EstimatedUnitCost > 0 {
 			estimatedUnitCost := item.EstimatedUnitCost
 			applySaleEstimatedUnitCostOverride(&snapshot, item.Quantity, &estimatedUnitCost)
 		}
@@ -1558,7 +1572,7 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 		}
 
 		// Skip stock check for service products and assembly products
-		if product.IsService || product.IsAssembly {
+		if product.IsService || product.IsKit() {
 			log.Printf("ℹ️ Product %d (%s) is a service or assembly, skipping direct stock validation", product.ID, product.Name)
 			continue
 		}
@@ -1729,8 +1743,23 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 				continue
 			}
 
+			if product.IsProduced() {
+				cost := decimal.NewFromFloat(item.ActualCOGSAmount)
+				if err := changeProducedStock(tx, &product, -item.Quantity, cost.Neg()); err != nil {
+					tx.Rollback()
+					return nil, err
+				}
+				move := models.Inventory{ProductID: product.ID, ReferenceType: "SALE", ReferenceID: sale.ID, Type: "OUT", Quantity: item.Quantity, UnitCost: item.EstimatedUnitCost, TotalCost: item.ActualCOGSAmount, TransactionDate: sale.Date, Notes: sale.InvoiceNumber}
+				if err := tx.Create(&move).Error; err != nil {
+					tx.Rollback()
+					return nil, err
+				}
+				affectedProductIDs[product.ID] = struct{}{}
+				continue
+			}
+
 			// 🚀 AUTO-KITTING LOGIC: If it's an assembly, reduce component stock instead
-			if product.IsAssembly {
+			if product.IsKit() {
 				log.Printf("⚙️ Product %d (%s) is an assembly, performing auto-kitting...", product.ID, product.Name)
 
 				var bom models.BOM
@@ -1741,10 +1770,14 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 
 				for _, bomItem := range bom.Items {
 					// Calculate required quantity (bom ratio * sold quantity)
-					// Handle as int since stock is int
-					requiredQty := int(bomItem.RequirementQuantity * float64(item.Quantity))
-					if requiredQty <= 0 {
-						continue
+					unit := bomItem.BaseUnit
+					if unit == "" {
+						unit = bomItem.ComponentProduct.Unit
+					}
+					requiredQty, err := productionQty(decimal.NewFromFloat(bomItem.RequirementQuantity).Mul(decimal.NewFromInt(int64(item.Quantity))), unit, bomItem.ComponentProduct.Unit)
+					if err != nil {
+						tx.Rollback()
+						return nil, err
 					}
 
 					// Ensure component stock is sufficient (optional early check, but ReduceStock will also check)
@@ -1789,6 +1822,16 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 			if err := s.stockService.ReduceStock(item.ProductID, item.AvailableQuantity, tx); err != nil {
 				tx.Rollback()
 				return nil, fmt.Errorf("gagal mengurangi stock untuk product '%s': %v", product.Name, err)
+			}
+			// Only fulfilled units leave inventory. Backorders have their own settlement.
+			move := models.Inventory{
+				ProductID: item.ProductID, ReferenceType: "SALE", ReferenceID: sale.ID,
+				Type: "OUT", Quantity: item.AvailableQuantity, UnitCost: item.EstimatedUnitCost,
+				TotalCost: item.ActualCOGSAmount, TransactionDate: sale.Date, Notes: sale.InvoiceNumber,
+			}
+			if err := tx.Create(&move).Error; err != nil {
+				tx.Rollback()
+				return nil, fmt.Errorf("gagal mencatat kartu stok %s: %w", product.Code, err)
 			}
 			affectedProductIDs[item.ProductID] = struct{}{}
 
@@ -2391,7 +2434,10 @@ func (s *SalesServiceV2) GetSaleByID(saleID uint) (*models.Sale, error) {
 		}).
 		Preload("SaleReturns.ReturnItems").
 		First(&sale, saleID).Error; err != nil {
-		return nil, fmt.Errorf("sale not found")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("sale not found")
+		}
+		return nil, fmt.Errorf("failed to load sale %d and related records: %w", saleID, err)
 	}
 	hydrateSalePaymentScheduleProgress(&sale)
 	return &sale, nil
@@ -2490,7 +2536,7 @@ func (s *SalesServiceV2) ValidateStockForCreate(req models.StockValidationReques
 		}
 
 		// Services and Assemblies do not require direct stock numbers
-		if p.IsService || p.IsAssembly {
+		if p.IsService || p.IsKit() {
 			// For assemblies, we technically bypass root stock warnings
 			// but could emit warnings for components later.
 			result.Items = append(result.Items, models.StockValidationItem{

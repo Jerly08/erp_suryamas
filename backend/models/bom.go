@@ -9,6 +9,7 @@ import (
 // BOM represents the header of a Bill of Materials master template "Recipe".
 // It defines the final assembly outcome.
 type BOM struct {
+	Revision        int     `json:"revision" gorm:"not null;default:1"`
 	ID              uint    `json:"id" gorm:"primaryKey"`
 	Code            string  `json:"code" gorm:"unique;not null;size:50"`
 	TargetProductID uint    `json:"target_product_id" gorm:"index"`   // The final assembled product

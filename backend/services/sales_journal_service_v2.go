@@ -337,7 +337,7 @@ func (s *SalesJournalServiceV2) CreateSalesJournal(sale *models.Sale, tx *gorm.D
 			lineCount++
 			log.Printf("📊 PPN: Credit to %s (%s) = %.2f", acc.Name, acc.Code, sale.PPN)
 		} else {
-			log.Printf("⚠️ Missing PPN Keluaran account from tax settings: %v", err)
+			return fmt.Errorf("akun PPN Keluaran tidak tersedia: %w", err)
 		}
 	}
 

@@ -269,6 +269,9 @@ func (c *TaxAccountStatusController) checkAccountStatus(account *models.Account,
 			IsActive: account.IsActive,
 		}
 		
+		if name == "Sales Output VAT" && !services.IsSalesOutputVATAccountAllowed(account) {
+			status.Warnings = append(status.Warnings, "Select an active PPN Keluaran liability account")
+		}
 		// Validate account type
 		if account.Type != expectedType {
 			status.Warnings = append(status.Warnings, 
@@ -383,6 +386,11 @@ func (c *TaxAccountStatusController) validateAccountForRole(account *models.Acco
 	
 	// Add role-specific validations
 	switch role {
+	case "sales_output_vat":
+		if !services.IsSalesOutputVATAccountAllowed(account) {
+			validation["is_valid"] = false
+			validation["warnings"] = append(validation["warnings"].([]string), "Select an active PPN Keluaran liability account")
+		}
 	case "sales_receivable":
 		if account.Code[0] != '1' {
 			validation["recommendations"] = append(validation["recommendations"].([]string), 

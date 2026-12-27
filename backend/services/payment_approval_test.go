@@ -24,6 +24,8 @@ func TestNewNonInvoicePaymentDefersContraCOAToAccounting(t *testing.T) {
 		&models.Account{},
 		&models.CashBank{},
 		&models.Payment{},
+		&models.PaymentAllocation{},
+		&models.PaymentDocument{},
 		&models.AccountingPeriod{},
 	))
 
@@ -396,6 +398,8 @@ func TestUpdatePendingAccountingPaymentMovesToFinalReview(t *testing.T) {
 		&models.User{},
 		&models.Contact{},
 		&models.Payment{},
+		&models.PaymentAllocation{},
+		&models.PaymentDocument{},
 	))
 
 	requester := models.User{

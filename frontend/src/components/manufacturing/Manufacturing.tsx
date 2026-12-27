@@ -1,0 +1,1129 @@
+"use client";
+import React, { useEffect, useState, useRef } from "react";
+import {
+  Alert,
+  AlertIcon,
+  Badge,
+  Box,
+  Button,
+  Flex,
+  FormControl,
+  FormLabel,
+  Heading,
+  HStack,
+  Input,
+  Select,
+  SimpleGrid,
+  Spinner,
+  Stack,
+  Table,
+  TableContainer,
+  Tbody,
+  Td,
+  Text,
+  Th,
+  Thead,
+  Tr,
+  useColorModeValue,
+  useToast,
+} from "@chakra-ui/react";
+import SimpleLayout from "@/components/layout/SimpleLayout";
+import { useTranslation } from "@/hooks/useTranslation";
+import api from "@/services/api";
+
+type Product = {
+  id: number;
+  code: string;
+  name: string;
+  stock: number;
+  unit: string;
+  reserved_production: number;
+  is_assembly: boolean;
+  production_kind: string;
+  production_value: number;
+  cost_price: number;
+  purchase_price: number;
+};
+type Bom = {
+  id: number;
+  code: string;
+  target_product_id: number;
+  revision: number;
+  total_cost: number;
+  items: { component_product_id: number; requirement_quantity: number }[];
+};
+type Line = {
+  product_id: number;
+  unit: string;
+  required: number;
+  consumed: number;
+  reserved: number;
+  amount: string;
+};
+type Order = {
+  due_date?: string;
+  labor_hours: string;
+  id: number;
+  product_id: number;
+  sale_id?: number;
+  bom_id: number;
+  revision: number;
+  target: number;
+  started: number;
+  completed: number;
+  version: number;
+  status: string;
+  planned: string;
+  materials: string;
+  labor: string;
+  overhead: string;
+  received: string;
+  lines: Line[];
+  events: {
+    id: number;
+    date: string;
+    action: string;
+    quantity: number;
+    note: string;
+    amount: string;
+    journal_id?: number;
+    purchase_request_id?: number;
+  }[];
+};
+type Overview = {
+  products: Product[];
+  boms: Bom[];
+  orders: Order[];
+  sales: { id: number; code: string; product_id: number; quantity: number }[];
+  profit:
+    | { product_id: number; quantity: number; revenue: number; cost: number }[]
+    | null;
+  finance: boolean;
+  edit: boolean;
+  post: boolean;
+};
+const url = "/api/v1/manufacturing";
+const today = () =>
+  new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jakarta" }).format(
+    new Date(),
+  );
+const mo = (id: number) => "MO-" + String(id).padStart(6, "0");
+const cost = (o: Order) =>
+  Number(o.materials) + Number(o.labor) + Number(o.overhead);
+const wip = (o: Order) => cost(o) - Number(o.received);
+function units(base: string) {
+  const choices: Record<string, string[]> = {
+    g: ["kg"],
+    ml: ["l"],
+    mm: ["m", "cm"],
+    cm: ["m"],
+  };
+  return [base, ...(choices[base.toLowerCase()] || [])];
+}
+function GridTable({
+  columns,
+  rows,
+  empty,
+}: {
+  columns: string[];
+  rows: React.ReactNode[][];
+  empty: string;
+}) {
+  return (
+    <TableContainer borderWidth="1px" rounded="lg">
+      <Table size="sm">
+        <Thead>
+          <Tr>
+            {columns.map((c, i) => (
+              <Th key={i} py={3}>
+                {c}
+              </Th>
+            ))}
+          </Tr>
+        </Thead>
+        <Tbody>
+          {rows.length === 0 ? (
+            <Tr>
+              <Td py={5} colSpan={columns.length}>
+                {empty}
+              </Td>
+            </Tr>
+          ) : (
+            rows.map((row, i) => (
+              <Tr key={i}>
+                {row.map((v, j) => (
+                  <Td key={j} py={3}>
+                    {v}
+                  </Td>
+                ))}
+              </Tr>
+            ))
+          )}
+        </Tbody>
+      </Table>
+    </TableContainer>
+  );
+}
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <FormControl>
+      <FormLabel fontSize="sm">{label}</FormLabel>
+      {children}
+    </FormControl>
+  );
+}
+export default function Manufacturing() {
+  const { language } = useTranslation();
+  const t = (id: string, en: string) => (language === "id" ? id : en);
+  const money = (n: number | string) =>
+    new Intl.NumberFormat(language === "id" ? "id-ID" : "en-US", {
+      style: "currency",
+      currency: "IDR",
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(Number(n));
+  const panel = useColorModeValue("white", "gray.800");
+  const muted = useColorModeValue("gray.600", "gray.300");
+  const toast = useToast();
+  const [data, setData] = useState<Overview>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState(0);
+  const [selected, select] = useState(0);
+  const [search, setSearch] = useState("");
+  const [bomId, setBomId] = useState("");
+  const [sale, setSale] = useState("");
+  const [due, setDue] = useState("");
+  const [hours, setHours] = useState("");
+  const [date, setDate] = useState(today);
+  const [qty, setQty] = useState("1");
+  const [note, setNote] = useState("");
+  const [labor, setLabor] = useState("0");
+  const [overhead, setOverhead] = useState("0");
+  const [inputs, setInputs] = useState<
+    Record<number, { quantity: string; unit: string }>
+  >({});
+  const key = useRef("");
+  const title = t("Manufaktur", "Manufacturing");
+  const labels: Record<string, string> = {
+    DRAFT: t("Draf", "Draft"),
+    RESERVED: t("Bahan direservasi", "Reserved"),
+    IN_PROGRESS: t("Dalam proses", "In progress"),
+    COMPLETED: t("Selesai", "Completed"),
+    CANCELLED: t("Dibatalkan", "Cancelled"),
+    create: t("Buat perintah", "Create order"),
+    reserve: t("Reservasi bahan", "Reserve materials"),
+    issue: t("Keluarkan bahan", "Issue materials"),
+    receive: t("Terima hasil", "Receive output"),
+    cancel: t("Batalkan perintah", "Cancel order"),
+    request: t("Buat draf permintaan pembelian", "Draft purchase request"),
+  };
+  const kinds: Record<string, string> = {
+    TRADING: t("Barang dagang", "Trading"),
+    RAW: t("Bahan baku", "Raw material"),
+    COMPONENT: t("Komponen", "Component"),
+    PACKAGING: t("Kemasan", "Packaging"),
+    CONSUMABLE: t("Bahan penolong", "Consumable"),
+    SEMI: t("Setengah jadi", "Intermediate"),
+    FINISHED: t("Barang jadi", "Finished goods"),
+  };
+  const empty = t("Belum ada data", "No records yet");
+  const product = t("Produk", "Product"),
+    value = t("Nilai", "Value"),
+    free = t("Stok bebas", "Available"),
+    plan = t("Rencana bahan", "Planned materials"),
+    actual = t("Bahan aktual", "Actual materials"),
+    stage = t("Tahap", "Stage"),
+    laborLabel = t("Tenaga kerja", "Labor"),
+    finished = t("Hasil diterima", "Output received");
+  function reset(id = 0) {
+    select(id);
+    setQty("1");
+    setSale("");
+    setNote("");
+    setLabor("0");
+    setOverhead("0");
+    setInputs({});
+    setDate(today());
+    setDue("");
+    setHours("");
+    key.current = "";
+    setError("");
+  }
+  async function load() {
+    const res = await api.get(url);
+    const d: Overview = res.data.data;
+    setData({
+      ...d,
+      orders: d.orders || [],
+      sales: d.sales || [],
+      products: d.products || [],
+      boms: d.boms || [],
+    });
+  }
+  function fail(e: unknown) {
+    const msg = (e as { response?: { data?: { error?: string } } })?.response
+      ?.data?.error;
+    setError(
+      msg ||
+        t(
+          "Periksa koneksi dan hak akses, lalu muat ulang.",
+          "Check your connection and permissions, then refresh.",
+        ),
+    );
+  }
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    try {
+      await load();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    void refresh();
+  }, []);
+  async function save(path: string, body: object) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api.post(url + path, body);
+      if (path.startsWith("/orders")) reset(res.data.data.id);
+      toast({
+        status: "success",
+        title: t("Tersimpan", "Saved"),
+        duration: 2200,
+      });
+      await load();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const products = new Map(data?.products.map((p) => [p.id, p]));
+  const name = (id: number) => {
+    const p = products.get(id);
+    return p ? p.code + " · " + p.name : "#" + id;
+  };
+  const available = (id: number) => {
+    const p = products.get(id);
+    return p ? p.stock - p.reserved_production : 0;
+  };
+  const made = (id: number) =>
+    ["SEMI", "FINISHED"].includes(products.get(id)?.production_kind || "");
+  const orders = data?.orders || [];
+  const current = orders.find((o) => o.id === selected);
+  const recipes = data?.boms.filter((b) => made(b.target_product_id)) || [];
+  const bom = recipes.find((b) => b.id === Number(bomId));
+  const card = { bg: panel, p: 5, rounded: "xl", borderWidth: "1px" } as const;
+  const section = (heading: string) => <Heading size="sm">{heading}</Heading>;
+  const summary = (pairs: [string, string | number][]) => (
+    <SimpleGrid minChildWidth="155px" spacing={3}>
+      {pairs.map(([key, v]) => (
+        <Box {...card} key={key}>
+          <Text color={muted} fontSize="sm" mb={1}>
+            {key}
+          </Text>
+          <Text fontWeight="bold" fontSize="lg">
+            {v}
+          </Text>
+        </Box>
+      ))}
+    </SimpleGrid>
+  );
+  const fields = (
+    <SimpleGrid columns={{ base: 1, md: 2 }} gap={3}>
+      <Field label={t("Tanggal produksi", "Production date")}>
+        <Input
+          type="date"
+          value={date}
+          max={today()}
+          onChange={(e) => setDate(e.target.value)}
+        />
+      </Field>
+      <Field label={t("Catatan", "Notes")}>
+        <Input
+          value={note}
+          maxLength={300}
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </Field>
+    </SimpleGrid>
+  );
+  const quantity = (label: string, max: number) => (
+    <Field label={label}>
+      <Input
+        type="number"
+        min={1}
+        max={max}
+        value={qty}
+        onChange={(e) => {
+          setQty(e.target.value);
+          setInputs({});
+        }}
+      />
+    </Field>
+  );
+  const valid = Number.isInteger(Number(qty)) && Number(qty) > 0 && !!date;
+  const actualInput = (o: Order, l: Line) =>
+    inputs[l.product_id] || {
+      quantity: String(
+        Number(((l.required * Number(qty)) / o.target).toFixed(6)),
+      ),
+      unit: l.unit,
+    };
+  const act = (o: Order, action: string, disabled = false) => {
+    const journal = ["issue", "receive"].includes(action);
+    if (journal && !data?.post) return null;
+    return (
+      <Button
+        colorScheme={action === "cancel" ? "red" : "blue"}
+        variant={journal || action === "reserve" ? "solid" : "outline"}
+        isDisabled={busy || !date || disabled}
+        onClick={() => {
+          if (
+            (journal || action === "cancel") &&
+            !window.confirm(
+              labels[action] +
+                " · " +
+                mo(o.id) +
+                "? " +
+                (journal
+                  ? t(
+                      "Stok dan jurnal akan langsung diperbarui.",
+                      "Stock and ledger will be updated immediately.",
+                    )
+                  : ""),
+            )
+          )
+            return;
+          void save("/orders/" + o.id + "/" + action, {
+            date,
+            note,
+            version: o.version,
+            quantity: journal ? Number(qty) : 0,
+            ...(action === "issue"
+              ? {
+                  labor_hours: hours || "0",
+                  labor: labor || "0",
+                  overhead: overhead || "0",
+                  inputs: o.lines.map((l) => ({
+                    product_id: l.product_id,
+                    ...actualInput(o, l),
+                  })),
+                }
+              : {}),
+          });
+        }}
+      >
+        {labels[action]}
+      </Button>
+    );
+  };
+  return (
+    <SimpleLayout title={title}>
+      <Stack spacing={5} pb={8}>
+        <Flex align="center" gap={3} wrap="wrap">
+          <Box flex={1}>
+            <Heading size="lg">{title}</Heading>
+            <Text mt={1} color={muted}>
+              {t(
+                "Pantau pemakaian bahan, biaya produksi, dan penerimaan hasil.",
+                "Track material use, production costs and finished output.",
+              )}
+            </Text>
+          </Box>
+          <Button as="a" href="/products" variant="outline">
+            {product}
+          </Button>
+          <Button as="a" href="/boms" variant="outline">
+            Master BOM
+          </Button>
+          <Button isLoading={busy} onClick={refresh}>
+            {t("Muat ulang", "Refresh")}
+          </Button>
+        </Flex>
+        {error && (
+          <Alert status="error">
+            <AlertIcon />
+            {error}
+          </Alert>
+        )}
+        {!data && busy && <Spinner />}
+        {data && (
+          <>
+            {summary([
+              [
+                t("Produksi berjalan", "In progress"),
+                orders.filter((o) => o.status === "IN_PROGRESS").length,
+              ],
+              [
+                t("Perintah dengan reservasi", "Reserved orders"),
+                orders.filter((o) => o.status === "RESERVED").length,
+              ],
+              [
+                t("Barang dalam proses", "Work in progress"),
+                money(orders.reduce((n, o) => n + wip(o), 0)),
+              ],
+              [
+                t("Nilai stok hasil produksi", "Output stock value"),
+                money(
+                  data.products.reduce(
+                    (n, p) => n + Number(p.production_value || 0),
+                    0,
+                  ),
+                ),
+              ],
+            ])}
+            <Flex gap={2} wrap="wrap">
+              {[
+                t("Perintah produksi", "Production orders"),
+                t("Bahan & produk", "Materials & products"),
+                t("Biaya & margin", "Costs & margins"),
+              ].map((label, i) => (
+                <Button
+                  key={i}
+                  colorScheme="blue"
+                  variant={tab === i ? "solid" : "ghost"}
+                  onClick={() => setTab(i)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </Flex>
+            {tab === 1 && (
+              <Stack {...card} spacing={4}>
+                {section(
+                  t("Klasifikasi persediaan", "Inventory classification"),
+                )}
+                <Text color={muted}>
+                  {t(
+                    "Gunakan satuan stok terkecil, misalnya gram. Buat SKU rakitan baru dengan stok nol untuk barang jadi atau setengah jadi, lalu buat BOM per unit. Rakitan tanpa klasifikasi tetap dirakit saat dijual.",
+                    "Use the smallest stock unit, such as grams. Create a new assembly SKU with zero stock for finished or intermediate goods, then define a per-unit BOM. Unclassified kits are assembled at sale.",
+                  )}
+                </Text>
+                <Input
+                  placeholder={t("Cari SKU atau nama", "Search SKU or name")}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                <GridTable
+                  empty={empty}
+                  columns={[
+                    product,
+                    t("Klasifikasi", "Class"),
+                    t("Stok", "Stock"),
+                    t("Direservasi", "Reserved"),
+                    free,
+                    t("Biaya/unit", "Cost/unit"),
+                    value,
+                  ]}
+                  rows={data.products
+                    .filter((p) =>
+                      name(p.id).toLowerCase().includes(search.toLowerCase()),
+                    )
+                    .map((p) => [
+                      name(p.id),
+                      <Select
+                        key={p.id}
+                        size="sm"
+                        minW="185px"
+                        isDisabled={
+                          busy ||
+                          !data.edit ||
+                          made(p.id) ||
+                          p.reserved_production > 0
+                        }
+                        value={p.production_kind || ""}
+                        onChange={(e) => {
+                          const kind = e.target.value;
+                          if (
+                            p.is_assembly &&
+                            !window.confirm(
+                              t(
+                                "Aktifkan stok produksi permanen untuk ",
+                                "Enable permanent production stock for ",
+                              ) +
+                                p.code +
+                                "?",
+                            )
+                          )
+                            return;
+                          void save("/products/" + p.id, { kind });
+                        }}
+                      >
+                        <option value="" disabled>
+                          {p.is_assembly
+                            ? t("Rakitan langsung", "Kit")
+                            : t("Pilih jenis", "Choose class")}
+                        </option>
+                        {Object.keys(kinds)
+                          .filter(
+                            (k) =>
+                              ["SEMI", "FINISHED"].includes(k) ===
+                              p.is_assembly,
+                          )
+                          .map((k) => (
+                            <option key={k} value={k}>
+                              {kinds[k]}
+                            </option>
+                          ))}
+                      </Select>,
+                      p.stock + " " + p.unit,
+                      p.reserved_production,
+                      available(p.id),
+                      money(p.cost_price || p.purchase_price),
+                      p.is_assembly && !made(p.id)
+                        ? "—"
+                        : money(
+                            made(p.id)
+                              ? p.production_value
+                              : p.stock * (p.cost_price || p.purchase_price),
+                          ),
+                    ])}
+                />
+              </Stack>
+            )}
+            {tab === 0 && (
+              <Stack spacing={4}>
+                <Flex wrap="wrap" gap={3} align="center">
+                  <Box flex={1}>
+                    {section(t("Daftar produksi", "Production orders"))}
+                  </Box>
+                  {data.edit && (
+                    <Button colorScheme="blue" onClick={() => reset()}>
+                      {t("Perintah baru", "New order")}
+                    </Button>
+                  )}
+                </Flex>
+                {orders.length > 0 && (
+                  <GridTable
+                    empty={empty}
+                    columns={[
+                      t("Nomor", "Order"),
+                      product,
+                      stage,
+                      t("Tenggat", "Due date"),
+                      t("Diterima / target", "Received / target"),
+                      "WIP",
+                      "",
+                    ]}
+                    rows={orders.map((o) => [
+                      mo(o.id),
+                      name(o.product_id),
+                      <Badge
+                        key={o.id}
+                        colorScheme={
+                          o.status === "COMPLETED"
+                            ? "green"
+                            : o.status === "IN_PROGRESS"
+                              ? "blue"
+                              : "gray"
+                        }
+                      >
+                        {labels[o.status]}
+                      </Badge>,
+                      o.due_date?.slice(0, 10) || "—",
+                      o.completed + " / " + o.target,
+                      money(wip(o)),
+                      <Button
+                        key={o.id}
+                        size="sm"
+                        isDisabled={busy}
+                        onClick={() => reset(o.id)}
+                      >
+                        {t("Buka", "Open")}
+                      </Button>,
+                    ])}
+                  />
+                )}
+                {!current && data.edit && (
+                  <Stack {...card} spacing={4}>
+                    {section(
+                      t("Buat perintah produksi", "Create production order"),
+                    )}
+                    {!recipes.length ? (
+                      <Alert status="info">
+                        <AlertIcon />
+                        {t(
+                          "Klasifikasikan SKU rakitan di Bahan & produk, lalu lengkapi Master BOM.",
+                          "Classify an assembly in Materials & products, then set up its BOM.",
+                        )}
+                      </Alert>
+                    ) : (
+                      <>
+                        <SimpleGrid columns={{ base: 1, lg: 3 }} spacing={3}>
+                          <Field label="BOM">
+                            <Select
+                              placeholder={t(
+                                "Pilih produk hasil",
+                                "Choose output",
+                              )}
+                              value={bomId}
+                              onChange={(e) => {
+                                setBomId(e.target.value);
+                                setSale("");
+                              }}
+                            >
+                              {recipes.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                  {b.code} · v{b.revision} ·{" "}
+                                  {name(b.target_product_id)}
+                                </option>
+                              ))}
+                            </Select>
+                          </Field>
+                          <Field
+                            label={t(
+                              "Pesanan terkonfirmasi (opsional)",
+                              "Confirmed order (optional)",
+                            )}
+                          >
+                            <Select
+                              value={sale}
+                              onChange={(e) => setSale(e.target.value)}
+                            >
+                              <option value="">
+                                {t("Untuk stok", "For stock")}
+                              </option>
+                              {data.sales
+                                .filter(
+                                  (s) =>
+                                    s.product_id === bom?.target_product_id,
+                                )
+                                .map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.code} · {s.quantity}
+                                  </option>
+                                ))}
+                            </Select>
+                          </Field>
+                          {quantity(
+                            t("Target produksi", "Production target"),
+                            1000000,
+                          )}
+                        </SimpleGrid>
+                        {fields}
+                        <Field
+                          label={t("Tenggat (opsional)", "Due date (optional)")}
+                        >
+                          <Input
+                            type="date"
+                            value={due}
+                            min={date}
+                            onChange={(e) => setDue(e.target.value)}
+                          />
+                        </Field>
+                        {bom && (
+                          <>
+                            <GridTable
+                              columns={[
+                                product,
+                                t("Kebutuhan", "Required"),
+                                free,
+                                t("Kurang", "Shortage"),
+                              ]}
+                              empty={empty}
+                              rows={bom.items.map((l) => {
+                                const id = l.component_product_id;
+                                const n = Number(
+                                  (
+                                    l.requirement_quantity * Number(qty)
+                                  ).toFixed(4),
+                                );
+                                return [
+                                  name(id),
+                                  n + " " + products.get(id)?.unit,
+                                  available(id),
+                                  Math.max(0, n - available(id)),
+                                ];
+                              })}
+                            />
+                            <Text fontWeight="bold">
+                              {plan} · {money(bom.total_cost * Number(qty))}
+                            </Text>
+                          </>
+                        )}
+                        <Button
+                          alignSelf="start"
+                          colorScheme="blue"
+                          isDisabled={busy || !bom || !valid}
+                          onClick={() => {
+                            key.current ||= crypto.randomUUID();
+                            void save("/orders", {
+                              date,
+                              note,
+                              due_date: due,
+                              bom_id: Number(bomId),
+                              sale_id: sale ? Number(sale) : null,
+                              quantity: Number(qty),
+                              request_key: key.current,
+                            });
+                          }}
+                        >
+                          {labels.create}
+                        </Button>
+                      </>
+                    )}
+                  </Stack>
+                )}
+                {current && (
+                  <Stack {...card} spacing={4}>
+                    <Heading size="md">
+                      {mo(current.id)} · {name(current.product_id)}
+                    </Heading>
+                    <Text color={muted}>
+                      BOM #{current.bom_id} · v{current.revision}{" "}
+                      {current.sale_id ? " · SO #" + current.sale_id : ""} ·{" "}
+                      {labels[current.status]} · {t("Mulai", "Started")}{" "}
+                      {current.started}/{current.target} · {finished}{" "}
+                      {current.completed}
+                    </Text>
+                    <GridTable
+                      columns={[
+                        product,
+                        t("Kebutuhan", "Required"),
+                        free,
+                        t("Reservasi", "Reserved"),
+                        t("Dipakai", "Used"),
+                        value,
+                      ]}
+                      empty={empty}
+                      rows={current.lines.map((l) => [
+                        name(l.product_id),
+                        l.required + " " + l.unit,
+                        available(l.product_id),
+                        l.reserved,
+                        l.consumed,
+                        money(l.amount),
+                      ])}
+                    />
+                    {summary([
+                      [plan, money(current.planned)],
+                      [actual, money(current.materials)],
+                      ["WIP", money(wip(current))],
+                      [finished, money(current.received)],
+                    ])}
+                    {data.edit &&
+                      !["CANCELLED", "COMPLETED"].includes(current.status) && (
+                        <>
+                          {fields}
+                          {current.status === "DRAFT" && (
+                            <Flex gap={3} wrap="wrap">
+                              {act(current, "reserve")}
+                              {!current.events.some(
+                                (e) => e.purchase_request_id,
+                              ) &&
+                                current.lines.some(
+                                  (l) =>
+                                    !made(l.product_id) &&
+                                    l.required > available(l.product_id),
+                                ) &&
+                                act(current, "request")}
+                            </Flex>
+                          )}
+                          {current.lines.some(
+                            (l) =>
+                              made(l.product_id) &&
+                              l.required > available(l.product_id),
+                          ) &&
+                            current.status === "DRAFT" && (
+                              <Text>
+                                {t(
+                                  "Produksi komponen rakitan yang kurang lebih dahulu.",
+                                  "Produce missing assemblies first.",
+                                )}
+                              </Text>
+                            )}
+                          {current.status !== "DRAFT" &&
+                            (data.post ? (
+                              <Stack spacing={4}>
+                                {quantity(
+                                  t(
+                                    "Jumlah unit untuk satu tindakan di bawah",
+                                    "Units for one action below",
+                                  ),
+                                  Math.max(
+                                    current.target - current.started,
+                                    current.started - current.completed,
+                                  ),
+                                )}
+                                {current.started > current.completed && (
+                                  <Box borderWidth="1px" p={3} rounded="md">
+                                    <Text mb={2}>
+                                      {t("Siap diterima", "Ready to receive")} ·{" "}
+                                      {current.started - current.completed}
+                                    </Text>
+                                    {act(
+                                      current,
+                                      "receive",
+                                      !valid ||
+                                        Number(qty) >
+                                          current.started - current.completed,
+                                    )}
+                                  </Box>
+                                )}
+                                {current.started < current.target && (
+                                  <Stack
+                                    spacing={3}
+                                    borderWidth="1px"
+                                    p={3}
+                                    rounded="md"
+                                  >
+                                    {section(
+                                      t(
+                                        "Pemakaian aktual untuk unit baru",
+                                        "Actual inputs for new units",
+                                      ),
+                                    )}
+                                    <Text color={muted}>
+                                      {t(
+                                        "Sisa yang dapat dimulai",
+                                        "Remaining to start",
+                                      )}{" "}
+                                      · {current.target - current.started}
+                                    </Text>
+                                    {current.lines.map((l) => {
+                                      const v = actualInput(current, l);
+                                      return (
+                                        <Field
+                                          key={l.product_id}
+                                          label={name(l.product_id)}
+                                        >
+                                          <HStack>
+                                            <Input
+                                              type="number"
+                                              step="any"
+                                              min="0"
+                                              value={v.quantity}
+                                              onChange={(e) =>
+                                                setInputs({
+                                                  ...inputs,
+                                                  [l.product_id]: {
+                                                    ...v,
+                                                    quantity: e.target.value,
+                                                  },
+                                                })
+                                              }
+                                            />
+                                            <Select
+                                              maxW="120px"
+                                              value={v.unit}
+                                              onChange={(e) =>
+                                                setInputs({
+                                                  ...inputs,
+                                                  [l.product_id]: {
+                                                    quantity: "",
+                                                    unit: e.target.value,
+                                                  },
+                                                })
+                                              }
+                                            >
+                                              {units(l.unit).map((u) => (
+                                                <option key={u}>{u}</option>
+                                              ))}
+                                            </Select>
+                                          </HStack>
+                                        </Field>
+                                      );
+                                    })}
+                                    <SimpleGrid
+                                      columns={{ base: 1, md: 2 }}
+                                      gap={3}
+                                    >
+                                      <Field
+                                        label={t("Jam kerja", "Labor hours")}
+                                      >
+                                        <Input
+                                          type="number"
+                                          min="0"
+                                          step="0.01"
+                                          value={hours}
+                                          onChange={(e) =>
+                                            setHours(e.target.value)
+                                          }
+                                        />
+                                      </Field>
+                                      <Field label={laborLabel + " (Rp)"}>
+                                        <Input
+                                          type="number"
+                                          min="0"
+                                          value={labor}
+                                          onChange={(e) =>
+                                            setLabor(e.target.value)
+                                          }
+                                        />
+                                      </Field>
+                                      <Field label="Overhead (Rp)">
+                                        <Input
+                                          type="number"
+                                          min="0"
+                                          value={overhead}
+                                          onChange={(e) =>
+                                            setOverhead(e.target.value)
+                                          }
+                                        />
+                                      </Field>
+                                    </SimpleGrid>
+                                    <Box>
+                                      {act(
+                                        current,
+                                        "issue",
+                                        !valid ||
+                                          Number(qty) >
+                                            current.target - current.started ||
+                                          current.lines.some(
+                                            (l) =>
+                                              !(
+                                                Number(
+                                                  actualInput(current, l)
+                                                    .quantity,
+                                                ) > 0
+                                              ),
+                                          ),
+                                      )}
+                                    </Box>
+                                  </Stack>
+                                )}
+                              </Stack>
+                            ) : (
+                              <Text>
+                                {t(
+                                  "Minta manajer keuangan dengan izin persetujuan jurnal untuk mencatat pengeluaran atau penerimaan.",
+                                  "Ask a finance manager with journal approval permission to post material issues or receipts.",
+                                )}
+                              </Text>
+                            ))}
+                          {current.started === 0 && (
+                            <Box>{act(current, "cancel")}</Box>
+                          )}
+                        </>
+                      )}
+                    {section(t("Riwayat perintah", "Order history"))}
+                    <GridTable
+                      columns={[
+                        t("Tanggal", "Date"),
+                        stage,
+                        t("Unit", "Units"),
+                        value,
+                        t("Referensi", "Reference"),
+                        t("Catatan", "Notes"),
+                      ]}
+                      empty={empty}
+                      rows={current.events.map((e) => [
+                        e.date.slice(0, 10),
+                        labels[e.action],
+                        e.quantity || "—",
+                        money(e.amount),
+                        e.journal_id
+                          ? t("Jurnal #", "Journal #") + e.journal_id
+                          : e.purchase_request_id
+                            ? "PR-" + mo(current.id)
+                            : "—",
+                        e.note,
+                      ])}
+                    />
+                  </Stack>
+                )}
+              </Stack>
+            )}
+            {tab === 2 && (
+              <Stack {...card} spacing={4}>
+                {section(
+                  t("Biaya produksi per perintah", "Production costs by order"),
+                )}
+                <GridTable
+                  columns={[
+                    "MO",
+                    product,
+                    plan,
+                    actual,
+                    t("Selisih bahan", "Material variance"),
+                    t("Jam kerja", "Labor hours"),
+                    laborLabel,
+                    "Overhead",
+                    "WIP",
+                    finished,
+                    t("Biaya/unit", "Cost/unit"),
+                  ]}
+                  empty={empty}
+                  rows={orders
+                    .filter((o) => o.started > 0)
+                    .map((o) => [
+                      mo(o.id),
+                      name(o.product_id),
+                      money(o.planned),
+                      money(o.materials),
+                      money(
+                        Number(o.materials) -
+                          (Number(o.planned) * o.started) / o.target,
+                      ),
+                      Number(o.labor_hours),
+                      money(o.labor),
+                      money(o.overhead),
+                      money(wip(o)),
+                      money(o.received),
+                      o.completed
+                        ? money(Number(o.received) / o.completed)
+                        : "—",
+                    ])}
+                />
+                <Text fontSize="sm" color={muted}>
+                  {t(
+                    "Selisih bahan membandingkan pemakaian aktual dengan rencana untuk jumlah yang telah dimulai.",
+                    "Variance compares actual materials with the plan for units started.",
+                  )}
+                </Text>
+                {data.finance && (
+                  <>
+                    {section(t("Margin kotor per SKU", "Gross margin by SKU"))}
+                    <Text color={muted}>
+                      {t(
+                        "Seluruh invoice terposting setelah diskon dan retur, tanpa pajak dan ongkir.",
+                        "All posted invoices after discounts and returns, excluding tax and freight.",
+                      )}
+                    </Text>
+                    <GridTable
+                      columns={[
+                        product,
+                        t("Terjual", "Sold"),
+                        t("Penjualan neto", "Net sales"),
+                        t("HPP", "COGS"),
+                        t("Laba kotor", "Gross profit"),
+                        "Margin",
+                      ]}
+                      empty={empty}
+                      rows={(data.profit || []).map((v) => [
+                        name(v.product_id),
+                        v.quantity,
+                        money(v.revenue),
+                        money(v.cost),
+                        money(v.revenue - v.cost),
+                        v.revenue
+                          ? (((v.revenue - v.cost) / v.revenue) * 100).toFixed(
+                              1,
+                            ) + "%"
+                          : "—",
+                      ])}
+                    />
+                  </>
+                )}
+              </Stack>
+            )}
+          </>
+        )}
+      </Stack>
+    </SimpleLayout>
+  );
+}

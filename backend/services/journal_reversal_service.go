@@ -151,6 +151,9 @@ func (s *JournalReversalService) getJournalLines(tx *gorm.DB, journalID uint64) 
 
 // validateReversal checks if a journal entry can be reversed
 func (s *JournalReversalService) validateReversal(entry *models.SSOTJournalEntry) error {
+	if entry.SourceType == "PRODUCTION" {
+		return fmt.Errorf("jurnal produksi terhubung ke stok dan WIP, pembalikan jurnal terpisah tidak diizinkan")
+	}
 	// Check if entry is posted
 	if entry.Status != "POSTED" {
 		return fmt.Errorf("can only reverse POSTED entries, current status: %s", entry.Status)

@@ -10,11 +10,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
-func setupJournalTestDB() *gorm.DB {
+func requireJournalTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	// Use test database URL or default test database
 	testDBURL := os.Getenv("TEST_DATABASE_URL")
 	if testDBURL == "" {
@@ -22,10 +24,22 @@ func setupJournalTestDB() *gorm.DB {
 	}
 
 	db, err := gorm.Open(postgres.Open(testDBURL), &gorm.Config{})
-	if err != nil {
-		// If test database is not available, skip the test
-		return nil
+	if err != nil && os.Getenv("TEST_DATABASE_URL") == "" {
+		t.Skip("local PostgreSQL test database unavailable")
 	}
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+
+	// Keep migrations, fixtures, and journals private to this test. Even when
+	// the test URL targets a populated database, never change its public schema.
+	db = db.Begin()
+	require.NoError(t, db.Error)
+	t.Cleanup(func() { _ = db.Rollback().Error })
+	schema := fmt.Sprintf("journal_test_%d", time.Now().UnixNano())
+	require.NoError(t, db.Exec("CREATE SCHEMA "+schema).Error)
+	require.NoError(t, db.Exec("SET LOCAL search_path TO "+schema).Error)
 
 	// Auto-migrate all models
 	err = db.AutoMigrate(
@@ -34,9 +48,7 @@ func setupJournalTestDB() *gorm.DB {
 		&models.Account{},
 		&models.User{},
 	)
-	if err != nil {
-		panic("Failed to migrate database: " + err.Error())
-	}
+	require.NoError(t, err)
 
 	// Create test accounts
 	accounts := []models.Account{
@@ -49,24 +61,12 @@ func setupJournalTestDB() *gorm.DB {
 	}
 
 	for _, account := range accounts {
-		db.Create(&account)
+		require.NoError(t, db.Create(&account).Error)
 	}
 
 	// Create test user
 	user := models.User{ID: 1, Username: "testuser", Email: "test@example.com"}
-	db.Create(&user)
-
-	return db
-}
-
-func requireJournalTestDB(t *testing.T) *gorm.DB {
-	t.Helper()
-
-	db := setupJournalTestDB()
-	if db == nil {
-		t.Skip("test database not available, skipping test")
-	}
-
+	require.NoError(t, db.Create(&user).Error)
 	return db
 }
 
@@ -425,6 +425,11 @@ func TestJournalEntryRepo_Delete(t *testing.T) {
 	// Verify entry is deleted
 	_, err = repo.FindByID(ctx, entry.ID)
 	assert.Error(t, err)
+
+	// Deleted entries retain their unique code for audit history.
+	replacement, err := repo.Create(ctx, req)
+	require.NoError(t, err)
+	require.NotEqual(t, entry.Code, replacement.Code)
 }
 
 func TestJournalEntryRepo_FindAll(t *testing.T) {

@@ -1057,6 +1057,9 @@ func (s *SSOTReportIntegrationService) generateGeneralLedger(ctx context.Context
 	var query string
 	var args []interface{}
 
+	// Use the journal's calendar day for both the period and running balances.
+	// Some sources store midnight and others include the actual time of day.
+	fromDay, toDay := startDate.Format(time.DateOnly), endDate.Format(time.DateOnly)
 	if accountID != nil {
 		// Query ONLY lines for the selected account
 		// This gives proper per-account debit/credit/balance view (Buku Besar)
@@ -1081,9 +1084,9 @@ func (s *SSOTReportIntegrationService) generateGeneralLedger(ctx context.Context
 				AND DATE(sje.entry_date) BETWEEN ? AND ?
 				AND sje.deleted_at IS NULL
 				AND sjl.account_id = ?
-			ORDER BY sje.entry_date, sje.id, sjl.line_number
+			ORDER BY DATE(sje.entry_date), sje.id, sjl.line_number
 		`
-		args = []interface{}{models.SSOTStatusPosted, startDate, endDate, *accountID}
+		args = []interface{}{models.SSOTStatusPosted, fromDay, toDay, *accountID}
 	} else {
 		query = `
 			SELECT 
@@ -1105,9 +1108,9 @@ func (s *SSOTReportIntegrationService) generateGeneralLedger(ctx context.Context
 			WHERE sje.status = ? 
 				AND DATE(sje.entry_date) BETWEEN ? AND ?
 				AND sje.deleted_at IS NULL
-			ORDER BY sje.entry_date, sje.id, sjl.line_number
+			ORDER BY DATE(sje.entry_date), sje.id, sjl.line_number
 		`
-		args = []interface{}{models.SSOTStatusPosted, startDate, endDate}
+		args = []interface{}{models.SSOTStatusPosted, fromDay, toDay}
 	}
 
 	var rows []ledgerRow
@@ -1151,9 +1154,10 @@ func (s *SSOTReportIntegrationService) generateGeneralLedger(ctx context.Context
 			}
 		}
 
+		year, month, day := row.EntryDate.Date()
 		entry := GeneralLedgerEntry{
 			JournalID:    row.JournalID,
-			Date:         row.EntryDate,
+			Date:         time.Date(year, month, day, 0, 0, 0, 0, time.UTC),
 			JournalCode:  row.EntryNumber,
 			Description:  row.Description,
 			Reference:    row.Reference,
@@ -1188,7 +1192,7 @@ func (s *SSOTReportIntegrationService) generateGeneralLedger(ctx context.Context
 				AND sje.deleted_at IS NULL
 				AND sjl.account_id = ?
 		`
-		openingArgs = []interface{}{models.SSOTStatusPosted, startDate, *accountID}
+		openingArgs = []interface{}{models.SSOTStatusPosted, fromDay, *accountID}
 	} else {
 		// Opening balance for all accounts
 		openingQuery = `
@@ -1200,7 +1204,7 @@ func (s *SSOTReportIntegrationService) generateGeneralLedger(ctx context.Context
 				AND DATE(sje.entry_date) < ?
 				AND sje.deleted_at IS NULL
 		`
-		openingArgs = []interface{}{models.SSOTStatusPosted, startDate}
+		openingArgs = []interface{}{models.SSOTStatusPosted, fromDay}
 	}
 
 	var openingBalanceFloat float64
@@ -1231,7 +1235,7 @@ func (s *SSOTReportIntegrationService) generateGeneralLedger(ctx context.Context
 					AND sjl.account_id = ?
 			`
 			var accOpeningFloat float64
-			if err := s.db.WithContext(ctx).Raw(accOpeningQuery, models.SSOTStatusPosted, startDate, accID).Scan(&accOpeningFloat).Error; err != nil {
+			if err := s.db.WithContext(ctx).Raw(accOpeningQuery, models.SSOTStatusPosted, fromDay, accID).Scan(&accOpeningFloat).Error; err != nil {
 				accountOpeningBalances[accID] = decimal.Zero
 			} else {
 				accountOpeningBalances[accID] = decimal.NewFromFloat(accOpeningFloat)

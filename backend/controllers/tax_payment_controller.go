@@ -73,6 +73,7 @@ func (c *TaxPaymentController) CreatePPNPayment(ctx *gin.Context) {
 		if contains(errMsg, "tidak ada PPN yang harus dibayar") ||
 			contains(errMsg, "PPN Terutang: 0") ||
 			contains(errMsg, "cannot exceed PPN Terutang") ||
+			contains(errMsg, "saldo bank, mutasi dan buku besar belum cocok") ||
 			contains(errMsg, "insufficient cash/bank balance") {
 			// Return 400 for validation errors (not server errors)
 			ctx.JSON(http.StatusBadRequest, gin.H{

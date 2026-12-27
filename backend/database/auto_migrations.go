@@ -2027,7 +2027,7 @@ func ensureTaxAccountSettingsTable(db *gorm.DB) error {
 			COALESCE((SELECT id FROM accounts WHERE code IN ('1101-002', '1101-001', '1101') AND type = 'ASSET' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code DESC LIMIT 1), (SELECT id FROM accounts WHERE type = 'ASSET' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), 1) as sales_cash_account_id,
 			COALESCE((SELECT id FROM accounts WHERE code IN ('1101-003-100', '1101-004-100', '1101-003', '1102', '1101-002') AND type = 'ASSET' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), (SELECT id FROM accounts WHERE type = 'ASSET' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), 1) as sales_bank_account_id,
 			COALESCE((SELECT id FROM accounts WHERE code IN ('4101-001', '4101') AND type = 'REVENUE' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), (SELECT id FROM accounts WHERE type = 'REVENUE' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), 1) as sales_revenue_account_id,
-			COALESCE((SELECT id FROM accounts WHERE code IN ('2102-001', '2103') AND type = 'LIABILITY' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), (SELECT id FROM accounts WHERE type = 'LIABILITY' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), 1) as sales_output_vat_account_id,
+			vat.id as sales_output_vat_account_id,
 			
 			-- Purchase accounts
 			COALESCE((SELECT id FROM accounts WHERE code IN ('2101-001', '2101', '2001') AND type = 'LIABILITY' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), (SELECT id FROM accounts WHERE type = 'LIABILITY' AND is_active = TRUE AND is_header = FALSE AND deleted_at IS NULL ORDER BY code LIMIT 1), 1) as purchase_payable_account_id,
@@ -2041,6 +2041,10 @@ func ensureTaxAccountSettingsTable(db *gorm.DB) error {
 			TRUE as apply_to_all_companies,
 			1 as updated_by, -- System user
 			'Default configuration created by auto-migration system' as notes
+		FROM (SELECT id FROM accounts WHERE code IN ('2102-001', '2103') AND type = 'LIABILITY'
+			  AND is_active AND NOT is_header AND deleted_at IS NULL
+			  AND upper(name) ~ '(PPN (KELUARAN|OUTPUT|PAYABLE)|PAJAK KELUARAN|OUTPUT VAT|VAT OUTPUT|PAJAK PERTAMBAHAN NILAI KELUARAN)'
+			ORDER BY code LIMIT 1) vat
 		WHERE NOT EXISTS (SELECT 1 FROM tax_account_settings WHERE is_active = TRUE)
 	`
 

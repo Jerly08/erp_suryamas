@@ -99,6 +99,14 @@ const getMenuGroups = (t, companyType) => {
           roles: ["ADMIN", "INVENTORY_MANAGER", "EMPLOYEE", "DIRECTOR"],
         },
         {
+          name: t("navigation.manufacturing"),
+          icon: FiBox,
+          href: "/manufacturing",
+          module: "boms",
+          permission: "view",
+          roles: ["ADMIN", "FINANCE", "FINANCE_MANAGER", "INVENTORY_MANAGER", "DIRECTOR"],
+        },
+        {
           name: "Master BOMs",
           icon: FiBox,
           href: "/boms",
@@ -299,6 +307,7 @@ export default function Sidebar({
     ...group,
     items: group.items.filter((item) => {
       if (!user) return false;
+      if (item.href === "/manufacturing" && !item.roles.some(role => normalizeRole(role) === userRoleNormalized)) return false;
 
       if (item.module && item.permission) {
         return canView(item.module) && canMenu(item.module);

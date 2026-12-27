@@ -25,6 +25,8 @@ func newSalesPPh23TestDB(t *testing.T) *gorm.DB {
 		&models.CashBank{},
 		&models.CashBankTransaction{},
 		&models.Sale{},
+		&models.SaleReturn{},
+		&models.SaleReturnItem{},
 		&models.SaleItem{},
 		&models.SalePayment{},
 		&models.SalePaymentSchedule{},

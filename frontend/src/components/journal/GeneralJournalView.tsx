@@ -48,7 +48,7 @@ import {
 import ManualEntryForm from "./ManualEntryForm";
 import JournalDetailModal from "./JournalDetailModal";
 import ExportButton from "@/components/common/ExportButton";
-import { formatAccountingDate } from "@/utils/accountingDate";
+import { currentAccountingPeriod, formatAccountingDate } from "@/utils/accountingDate";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   exportGeneralJournalToPDF,
@@ -109,12 +109,9 @@ export default function GeneralJournalView() {
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
 
   // Filters
-  const [startDate, setStartDate] = useState(
-    new Date(new Date().getFullYear(), 0, 1).toISOString().split("T")[0],
-  );
-  const [endDate, setEndDate] = useState(
-    new Date().toISOString().split("T")[0],
-  );
+  const period = currentAccountingPeriod();
+  const [startDate, setStartDate] = useState(period.start);
+  const [endDate, setEndDate] = useState(period.end);
   const [searchTerm, setSearchTerm] = useState("");
   const [exporting, setExporting] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
@@ -638,22 +635,15 @@ export default function GeneralJournalView() {
                   sourceTypeFilter !== "ALL" ||
                   adjustmentRequirementFilter !== "ALL" ||
                   searchTerm !== "" ||
-                  startDate !==
-                    new Date(new Date().getFullYear(), 0, 1)
-                      .toISOString()
-                      .split("T")[0] ||
-                  endDate !== new Date().toISOString().split("T")[0]) && (
+                  startDate !== period.start ||
+                  endDate !== period.end) && (
                   <Button
                     size="sm"
                     variant="ghost"
                     onClick={() => {
                       setCurrentPage(1);
-                      setStartDate(
-                        new Date(new Date().getFullYear(), 0, 1)
-                          .toISOString()
-                          .split("T")[0],
-                      );
-                      setEndDate(new Date().toISOString().split("T")[0]);
+                      setStartDate(period.start);
+                      setEndDate(period.end);
                       setStatusFilter("ALL");
                       setSourceTypeFilter("ALL");
                       setAdjustmentRequirementFilter("ALL");

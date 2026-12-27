@@ -13,7 +13,16 @@ const (
 	ValuationAverage = "Average"
 )
 
+func (p Product) IsProduced() bool {
+	return p.ProductionKind == "FINISHED" || p.ProductionKind == "SEMI"
+}
+
+func (p Product) IsKit() bool { return p.IsAssembly && !p.IsProduced() }
+
 type Product struct {
+	ProductionKind      string  `json:"production_kind" gorm:"size:16;not null;default:'';->"`
+	ReservedProduction  int     `json:"reserved_production" gorm:"not null;default:0;->"`
+	ProductionValue     float64 `json:"production_value" gorm:"type:decimal(20,2);not null;default:0;->"`
 	ID                  uint    `json:"id" gorm:"primaryKey"`
 	Code                string  `json:"code" gorm:"unique;not null;size:20"`
 	Name                string  `json:"name" gorm:"not null;size:100"`

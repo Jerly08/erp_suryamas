@@ -38,11 +38,11 @@ func fixPPNAccountStructure(db *gorm.DB) {
 	}
 
 	// FIX: Account 2102 was incorrectly created with wrong type
-	// Deactivate any existing 2102 account (it should not exist in seed)
+	// Keep the 2102 tax liability header used by the current chart.
 	err = db.Exec(`
 		UPDATE accounts 
 		SET is_active = false, deleted_at = NOW()
-		WHERE code = '2102' AND deleted_at IS NULL
+		WHERE code = '2102' AND NOT is_header AND deleted_at IS NULL
 	`).Error
 
 	if err != nil {

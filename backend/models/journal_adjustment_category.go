@@ -106,18 +106,23 @@ func GetJournalAdjustmentCategories() []JournalAdjustmentCategoryDefinition {
 			},
 			RequiresOriginalJournal: true,
 		},
-		{
-			Code:                   JournalAdjustmentCategoryPostedCOAReclassification,
-			Label:                  "Reklasifikasi COA Transaksi Terposting",
-			Description:            "Memindahkan satu atau beberapa akun non kas/bank pada jurnal pembelian yang sudah terposting ke COA yang benar tanpa mengubah jurnal asal.",
-			COA:                    "COA asal & COA pengganti",
-			RecommendedSourceTypes: []string{SSOTSourceTypePurchase},
-			Examples: []string{
-				"Reklasifikasi beban pembelian yang salah akun",
-				"Pemindahan piutang atau utang antar akun yang benar",
-			},
-			RequiresOriginalJournal: true,
+	}
+}
+
+// Posted COA reclassification is resolved by its own approval workflow.
+// Keep it out of the five categories offered by the manual adjustment form.
+func postedCOAReclassificationCategory() JournalAdjustmentCategoryDefinition {
+	return JournalAdjustmentCategoryDefinition{
+		Code:                   JournalAdjustmentCategoryPostedCOAReclassification,
+		Label:                  "Reklasifikasi COA Transaksi Terposting",
+		Description:            "Memindahkan satu atau beberapa akun non kas/bank pada jurnal pembelian yang sudah terposting ke COA yang benar tanpa mengubah jurnal asal.",
+		COA:                    "COA asal & COA pengganti",
+		RecommendedSourceTypes: []string{SSOTSourceTypePurchase},
+		Examples: []string{
+			"Reklasifikasi beban pembelian yang salah akun",
+			"Pemindahan piutang atau utang antar akun yang benar",
 		},
+		RequiresOriginalJournal: true,
 	}
 }
 
@@ -127,6 +132,9 @@ func GetJournalAdjustmentCategory(code string) (JournalAdjustmentCategoryDefinit
 		return JournalAdjustmentCategoryDefinition{}, false
 	}
 
+	if normalized == JournalAdjustmentCategoryPostedCOAReclassification {
+		return postedCOAReclassificationCategory(), true
+	}
 	for _, category := range GetJournalAdjustmentCategories() {
 		if category.Code == normalized {
 			return category, true

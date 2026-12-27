@@ -26,6 +26,7 @@ func TestOnPurchaseRejectedKeepsOriginalAndReversalCashBankHistory(t *testing.T)
 		&models.CashBankTransaction{},
 		&models.Purchase{},
 		&models.PurchaseItem{},
+		&models.SaleBackorderAllocation{},
 		&models.ApprovalWorkflow{},
 		&models.ApprovalStep{},
 		&models.ApprovalRequest{},

@@ -1311,7 +1311,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
       );
 
       // --- Auto-Kitting Validation Logic ---
-      if (product.is_assembly) {
+      if ((product.is_assembly && !product.production_kind)) {
         try {
           const { bomService } = await import("@/services/bomService");
           const response = await bomService.getBOMs({
@@ -1327,7 +1327,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
               // Calculate required quantity for 1 unit of assembly
               const qtyNeeded =
                 item.requirement_quantity / (bom.target_quantity || 1);
-              if (comp && comp.stock < qtyNeeded) {
+              if (comp && comp.stock - (comp.reserved_production || 0) < qtyNeeded) {
                 insufficientComponents.push(
                   `- ${comp.name} (Stok: ${comp.stock}, Butuh: ${qtyNeeded.toFixed(2)})`,
                 );
@@ -1387,7 +1387,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
     }
 
     const product = products.find((p) => p.id === currentItem.product_id);
-    if (!product || product.is_service || product.is_assembly) {
+    if (!product || product.is_service || (product.is_assembly && !product.production_kind)) {
       return null;
     }
 
@@ -1410,7 +1410,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
 
     const remainingBefore = Math.max(
       0,
-      Number(product.stock || 0) - requestedBefore,
+      Number(product.stock || 0) - Number(product.reserved_production || 0) - requestedBefore,
     );
     const availableNow = Math.min(requestedQty, remainingBefore);
     const futureFulfillmentQty = Math.max(0, requestedQty - availableNow);
@@ -2933,7 +2933,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
                                         key={product.id}
                                         value={product.id}
                                       >
-                                        {product.code} - {product.name} ({product.stock ?? 0} {product.unit})
+                                        {product.code} - {product.name} ({(product.stock ?? 0) - (product.reserved_production || 0)} {product.unit})
                                       </option>
                                     ))}
                                   </Select>
@@ -2984,7 +2984,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
                                     const prod = products.find(
                                       (p) => p.id === itemValue.product_id,
                                     );
-                                    if (prod?.is_assembly) {
+                                    if (prod?.is_assembly && !prod.production_kind) {
                                       return (
                                         <Tooltip label="Stok komponen akan otomatis dipotong saat penjualan disetujui (Auto-Kitting)">
                                           <Badge

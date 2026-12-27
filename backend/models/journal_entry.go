@@ -277,56 +277,30 @@ func (je *JournalEntry) validateAccountCompatibility(tx *gorm.DB) error {
 
 // GORM Hooks
 func (je *JournalEntry) BeforeCreate(tx *gorm.DB) error {
-	// Generate journal entry code only if not provided
-	if je.Code == "" {
-		now := time.Now()
-		year := now.Year()
-		month := int(now.Month())
-		day := now.Day()
-		
-		// Use a more reliable approach with date-based sequence
-		var maxSequence int64
-		
-		// Get the highest sequence number for today using LIKE pattern to be more efficient
-		datePrefix := fmt.Sprintf("JE-%04d-%02d-%02d-", year, month, day)
-		
-		// Query for entries with today's date prefix and extract sequence numbers
-		var entries []JournalEntry
-		tx.Select("code").Where("code LIKE ? AND created_at >= ? AND created_at < ?", 
-			datePrefix+"%", 
-			time.Date(year, time.Month(month), day, 0, 0, 0, 0, now.Location()),
-			time.Date(year, time.Month(month), day+1, 0, 0, 0, 0, now.Location())).Find(&entries)
-		
-		// Find the maximum sequence number from existing codes
-		for _, entry := range entries {
-			if len(entry.Code) > len(datePrefix) {
-				seqStr := entry.Code[len(datePrefix):]
-				if seq, err := strconv.ParseInt(seqStr, 10, 64); err == nil {
-					if seq > maxSequence {
-						maxSequence = seq
-					}
-				}
-			}
-		}
-		
-		// Try to generate a unique code with retry logic
-		for attempt := 1; attempt <= 50; attempt++ {
-			sequence := maxSequence + int64(attempt)
-			proposedCode := fmt.Sprintf("%s%04d", datePrefix, sequence)
-			
-			// Double-check if this code exists (extra safety)
-			var existingCount int64
-			tx.Model(&JournalEntry{}).Where("code = ?", proposedCode).Count(&existingCount)
-			
-			if existingCount == 0 {
-				je.Code = proposedCode
-				return nil
-			}
-		}
-		
-		// Ultimate fallback - use nanosecond timestamp to ensure uniqueness
-		je.Code = fmt.Sprintf("JE-%04d-%02d-%02d-%d", year, month, day, now.UnixNano()%1000000)
+	if je.Code != "" {
+		return nil
 	}
+
+	// Deleted drafts retain their unique codes. Serialize allocation within
+	// the PostgreSQL insert transaction so concurrent requests cannot reuse one.
+	prefix := "JE-" + time.Now().Format("2006-01-02") + "-"
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", prefix).Error; err != nil {
+			return err
+		}
+	}
+	var codes []string
+	if err := tx.Unscoped().Model(&JournalEntry{}).Where("code LIKE ?", prefix+"%").Pluck("code", &codes).Error; err != nil {
+		return err
+	}
+	var maxSequence int64
+	for _, code := range codes {
+		seq, err := strconv.ParseInt(strings.TrimPrefix(code, prefix), 10, 64)
+		if err == nil && seq > maxSequence {
+			maxSequence = seq
+		}
+	}
+	je.Code = fmt.Sprintf("%s%04d", prefix, maxSequence+1)
 	return nil
 }
 

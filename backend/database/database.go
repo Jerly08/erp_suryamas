@@ -892,8 +892,7 @@ func AutoMigrate(db *gorm.DB) {
 	// Run payment performance optimization migration
 	RunPaymentPerformanceOptimization(db)
 
-	// Reset and fix product image issues
-	ResetProductImageMigration(db)
+	// Keep the migration marker across application restarts.
 	ProductImageFixMigration(db)
 
 	// Fix asset category issues and create default categories

@@ -252,5 +252,6 @@ func newPurchasePPhPaymentE2ETestDB(t *testing.T) (*gorm.DB, uint, string) {
 		&models.AccountingPeriod{},
 		&models.TaxConfig{},
 	))
+	createSSOTTestAccount(t, db, "2102-004", "HUTANG PPH PASAL 23", models.AccountTypeLiability, models.CategoryCurrentLiability)
 	return db, 1, suffix
 }

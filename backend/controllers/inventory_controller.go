@@ -54,7 +54,7 @@ func (ic *InventoryController) GetInventoryMovements(c *gin.Context) {
 // GetLowStockProducts retrieves products with stock below minimum level
 func (ic *InventoryController) GetLowStockProducts(c *gin.Context) {
 	var products []models.Product
-	if err := ic.DB.Where("stock <= min_stock AND min_stock > 0 AND is_active = ? AND is_assembly = ?", true, false).Find(&products).Error; err != nil {
+	if err := ic.DB.Where("stock - reserved_production <= min_stock AND min_stock > 0 AND is_active AND (NOT is_assembly OR production_kind IN ('SEMI','FINISHED'))").Find(&products).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch low stock products"})
 		return
 	}
@@ -129,7 +129,7 @@ func (ic *InventoryController) BulkPriceUpdate(c *gin.Context) {
 		}
 
 		updateData := make(map[string]interface{})
-		if update.PurchasePrice != nil {
+		if update.PurchasePrice != nil && !product.IsProduced() {
 			updateData["purchase_price"] = *update.PurchasePrice
 		}
 		if update.SalePrice != nil {
@@ -176,7 +176,14 @@ func (ic *InventoryController) GetStockReport(c *gin.Context) {
 
 	var reportData []map[string]interface{}
 	for _, product := range products {
-		value := float64(product.Stock) * product.PurchasePrice
+		unitCost := product.CostPrice
+		if unitCost <= 0 && !product.IsProduced() {
+			unitCost = product.PurchasePrice
+		}
+		value := float64(product.Stock) * unitCost
+		if product.IsProduced() {
+			value = product.ProductionValue
+		}
 		totalValue += value
 
 		reportData = append(reportData, map[string]interface{}{
@@ -186,7 +193,7 @@ func (ic *InventoryController) GetStockReport(c *gin.Context) {
 			"category":      product.Category,
 			"current_stock": product.Stock,
 			"min_stock":     product.MinStock,
-			"unit_cost":     product.PurchasePrice,
+			"unit_cost":     unitCost,
 			"total_value":   value,
 			"status":        ic.getStockStatus(product),
 		})
@@ -214,6 +221,9 @@ func (ic *InventoryController) calculateProductValuation(productID uint, method 
 		return nil, err
 	}
 
+	if product.IsProduced() {
+		return map[string]interface{}{"method": "Average", "total_value": product.ProductionValue, "unit_cost": product.CostPrice}, nil
+	}
 	switch method {
 	case models.ValuationFIFO:
 		return ic.calculateFIFO(movements, product.Stock)

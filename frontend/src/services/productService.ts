@@ -30,6 +30,9 @@ export interface Product {
   is_active: boolean;
   is_service: boolean;
   is_assembly?: boolean;
+  production_kind?: string;
+  production_value?: number;
+  reserved_production?: number;
   taxable: boolean;
   image_path?: string;
   notes?: string;

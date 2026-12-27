@@ -260,6 +260,7 @@
     }
   },
   "navigation": {
+    "manufacturing": "Manufaktur",
     "dashboard": "Dasbor",
     "accounts": "Akun",
     "products": "Items & Benchmarks",

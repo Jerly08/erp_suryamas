@@ -25,6 +25,7 @@ import {
   useColorModeValue,
 } from "@chakra-ui/react";
 import { useTranslation } from "@/hooks/useTranslation";
+import { currentAccountingPeriod, formatAccountingDate } from "@/utils/accountingDate";
 import {
   ssotGeneralLedgerService,
   SSOTGeneralLedgerData,
@@ -86,13 +87,8 @@ export default function GeneralLedgerView() {
   // Filters
   const [accountId, setAccountId] = useState("");
   const [accounts, setAccounts] = useState<Account[]>([]);
-  // Default to beginning of the current year for start date
-  const [startDate, setStartDate] = useState(
-    new Date(new Date().getFullYear(), 0, 1).toISOString().split("T")[0],
-  );
-  const [endDate, setEndDate] = useState(
-    new Date().toISOString().split("T")[0],
-  );
+  const [startDate, setStartDate] = useState(() => currentAccountingPeriod().start);
+  const [endDate, setEndDate] = useState(() => currentAccountingPeriod().end);
   const [exporting, setExporting] = useState(false);
   const isAllAccountsMode = !accountId;
 
@@ -246,15 +242,6 @@ export default function GeneralLedgerView() {
       currency: "IDR",
       minimumFractionDigits: 0,
     }).format(val);
-  };
-
-  const formatDate = (dateStr: string) => {
-    if (!dateStr) return "-";
-    return new Date(dateStr).toLocaleDateString("id-ID", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    });
   };
 
   return (
@@ -489,7 +476,7 @@ export default function GeneralLedgerView() {
                       ) : (
                         (data.transactions || []).map((entry, idx) => (
                           <Tr key={idx} _hover={{ bg: tableHoverBg }}>
-                            <Td>{formatDate(entry.date)}</Td>
+                            <Td>{formatAccountingDate(entry.date)}</Td>
                             <Td>{entry.journal_code}</Td>
                             <Td maxW="300px" whiteSpace="normal">
                               {entry.description}

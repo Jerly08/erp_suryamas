@@ -500,6 +500,19 @@ func SetupRoutes(r *gin.Engine, db *gorm.DB, startupService *services.StartupSer
 			}
 
 			// 📋 BOM (Bill of Materials) routes
+			production := controllers.ProductionController{DB: db}
+			manufacturing := protected.Group("/manufacturing", middleware.RoleRequired("admin", "finance", "finance_manager", "inventory_manager", "director"), permMiddleware.CanView("boms"), production.Enabled)
+			manufacturing.GET("", production.List)
+			productionWrite := manufacturing.Group("", middleware.RoleRequired("admin", "finance", "finance_manager", "inventory_manager"), permMiddleware.CanEdit("boms"))
+			productionWrite.POST("/products/:id", permMiddleware.CanEdit("products"), production.Write("classify"))
+			productionWrite.POST("/orders", permMiddleware.CanCreate("boms"), production.Write("create"))
+			productionWrite.POST("/orders/:id/reserve", production.Write("reserve"))
+			productionWrite.POST("/orders/:id/cancel", production.Write("cancel"))
+			productionWrite.POST("/orders/:id/request", permMiddleware.CanCreate("purchase_requests"), production.Write("request"))
+			for _, action := range []string{"issue", "receive"} {
+				productionWrite.POST("/orders/:id/"+action, middleware.RoleRequired("admin", "finance", "finance_manager"), permMiddleware.CanApprove("journal"), production.Write(action))
+			}
+
 			boms := protected.Group("/boms")
 			{
 				boms.GET("", permMiddleware.CanView("boms"), bomController.GetBOMs)

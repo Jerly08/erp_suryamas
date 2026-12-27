@@ -85,15 +85,15 @@ func (bpc *BOMProcurementController) GeneratePR(c *gin.Context) {
 			}
 
 			// Calculate Shortage (Required - Current Stock)
-			shortage := req.TotalRequirement - float64(product.Stock)
-			if shortage > 0 {
+			shortage := req.TotalRequirement - float64(product.Stock-product.ReservedProduction)
+			if shortage > 0 && !product.IsProduced() {
 				// We need to buy more
 				itemEstimatedPrice := req.UnitPrice
 				if itemEstimatedPrice <= 0 {
 					itemEstimatedPrice = product.PurchasePrice // Fallback to product master price
 				}
 
-				itemTotal := shortage * itemEstimatedPrice
+				itemTotal := math.Ceil(shortage) * itemEstimatedPrice
 				totalEstimatedAmount += itemTotal
 
 				prItems = append(prItems, models.PurchaseRequestItem{

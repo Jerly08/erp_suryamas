@@ -1,4 +1,12 @@
+import { format } from "date-fns";
+
 const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})/;
+
+// Use the local calendar day, including before midnight UTC in Indonesia.
+export const currentAccountingPeriod = (today = new Date()) => ({
+  start: `${today.getFullYear()}-01-01`,
+  end: format(today, "yyyy-MM-dd"),
+});
 
 const parseAccountingDate = (value: string): Date | null => {
   if (!value) return null;

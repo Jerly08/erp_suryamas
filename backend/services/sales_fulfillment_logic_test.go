@@ -158,6 +158,7 @@ func TestSalesOrderCreatesSeparateInvoiceAndTracksBackorderOnce(t *testing.T) {
 		&models.Contact{},
 		&models.User{},
 		&models.Product{},
+		&models.Inventory{},
 		&models.CashBank{},
 		&models.Sale{},
 		&models.SaleItem{},
@@ -255,6 +256,12 @@ func TestSalesOrderCreatesSeparateInvoiceAndTracksBackorderOnce(t *testing.T) {
 	var productAfterInvoice models.Product
 	require.NoError(t, db.First(&productAfterInvoice, 1).Error)
 	require.Equal(t, 0, productAfterInvoice.Stock)
+	var movements []models.Inventory
+	require.NoError(t, db.Where("reference_type = ? AND reference_id = ?", "SALE", invoicedSale.ID).Find(&movements).Error)
+	require.Len(t, movements, 1)
+	require.Equal(t, "OUT", movements[0].Type)
+	require.Equal(t, 2, movements[0].Quantity)
+	require.InDelta(t, 250, movements[0].TotalCost, 0.01)
 
 	saleJournal := requireSingleJournal(t, db, "SALE", uint64(invoicedSale.ID), "")
 	require.Equal(t, models.SSOTStatusPosted, saleJournal.Status)

@@ -88,7 +88,7 @@ func resolveSaleEstimatedUnitCost(product *models.Product) float64 {
 }
 
 func resolveSaleFulfillmentStatus(item *models.SaleItem, product *models.Product) string {
-	if product != nil && (product.IsService || product.IsAssembly) {
+	if product != nil && (product.IsService || product.IsKit()) {
 		return models.SaleFulfillmentStatusService
 	}
 	if item == nil {
@@ -110,7 +110,7 @@ func buildSaleItemFulfillmentSnapshot(product *models.Product, requestedQty int,
 	if requestedQty < 0 {
 		requestedQty = 0
 	}
-	if product != nil && (product.IsService || product.IsAssembly) {
+	if product != nil && (product.IsService || product.IsKit()) {
 		return saleItemFulfillmentSnapshot{
 			availableQuantity:   requestedQty,
 			fulfilledQuantity:   requestedQty,
@@ -149,18 +149,18 @@ func currentRemainingSaleProductStock(product *models.Product, remainingProductS
 	if product == nil {
 		return 0
 	}
-	if product.IsService || product.IsAssembly {
+	if product.IsService || product.IsKit() {
 		return 0
 	}
 	if remainingProductStock == nil {
-		return maxInt(0, product.Stock)
+		return maxInt(0, product.Stock-product.ReservedProduction)
 	}
 
 	if remainingQty, exists := remainingProductStock[product.ID]; exists {
 		return maxInt(0, remainingQty)
 	}
 
-	remainingQty := maxInt(0, product.Stock)
+	remainingQty := maxInt(0, product.Stock-product.ReservedProduction)
 	remainingProductStock[product.ID] = remainingQty
 	return remainingQty
 }
@@ -172,7 +172,7 @@ func allocateSaleProductStock(product *models.Product, requestedQty int, remaini
 	if product == nil {
 		return 0
 	}
-	if product.IsService || product.IsAssembly {
+	if product.IsService || product.IsKit() {
 		return requestedQty
 	}
 
@@ -370,11 +370,11 @@ func (s *PurchaseService) settleBackordersForApprovedPurchase(purchase *models.P
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, *purchaseItem.ProductID).Error; err != nil {
 				return fmt.Errorf("failed to lock product %d for backorder settlement: %w", *purchaseItem.ProductID, err)
 			}
-			if product.IsService || product.IsAssembly {
+			if product.IsService || product.IsKit() {
 				continue
 			}
 
-			remainingQty := minInt(purchaseItem.Quantity, product.Stock)
+			remainingQty := minInt(purchaseItem.Quantity, product.Stock-product.ReservedProduction)
 			if remainingQty <= 0 {
 				continue
 			}
@@ -589,7 +589,7 @@ func BackfillSalesBackordersForProduct(db *gorm.DB, productID uint, userID uint)
 			return fmt.Errorf("manual fulfillment backfill is only allowed for stock-managed products")
 		}
 
-		if product.Stock <= 0 {
+		if product.Stock <= product.ReservedProduction {
 			return populateBackfillPendingQuantity(tx, result)
 		}
 
@@ -610,7 +610,7 @@ func BackfillSalesBackordersForProduct(db *gorm.DB, productID uint, userID uint)
 			return populateBackfillPendingQuantity(tx, result)
 		}
 
-		remainingQty := product.Stock
+		remainingQty := product.Stock - product.ReservedProduction
 		actualUnitCost := resolveSaleEstimatedUnitCost(&product)
 		totalEstimated := 0.0
 		totalActual := 0.0
@@ -689,7 +689,7 @@ func BackfillSalesBackordersForProduct(db *gorm.DB, productID uint, userID uint)
 			return populateBackfillPendingQuantity(tx, result)
 		}
 
-		product.Stock = remainingQty
+		product.Stock = remainingQty + product.ReservedProduction
 		if err := tx.Model(&models.Product{}).Where("id = ?", product.ID).Updates(map[string]interface{}{
 			"stock":      product.Stock,
 			"updated_at": time.Now(),
@@ -962,7 +962,7 @@ func PopulateProductBackorderMetrics(tx *gorm.DB, products []models.Product) err
 		products[idx].PendingBackorderQty = metric.PendingBackorderQty
 		products[idx].FulfilledBackorderQty = metric.FulfilledBackorderQty
 		products[idx].BackorderOrderCount = metric.BackorderOrderCount
-		products[idx].NetAvailableStock = products[idx].Stock - metric.PendingBackorderQty
+		products[idx].NetAvailableStock = products[idx].Stock - products[idx].ReservedProduction - metric.PendingBackorderQty
 	}
 
 	return nil

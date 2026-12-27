@@ -131,7 +131,7 @@ func (s *TaxAccountService) buildDefaultTaxAccountSettings() (*models.TaxAccount
 	}
 
 	for _, role := range s.requiredAccountRoles(settings) {
-		accountID, err := s.findDefaultAccountID(role.DefaultCodes, role.AllowedTypes)
+		accountID, err := s.findDefaultForRole(role)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve default %s: %w", role.Label, err)
 		}
@@ -333,7 +333,7 @@ func (s *TaxAccountService) repairInvalidRequiredAccounts(settings *models.TaxAc
 	updates := map[string]interface{}{}
 	for _, role := range s.requiredAccountRoles(settings) {
 		if role.AccountID == 0 {
-			replacementID, err := s.findDefaultAccountID(role.DefaultCodes, role.AllowedTypes)
+			replacementID, err := s.findDefaultForRole(role)
 			if err != nil {
 				return false, fmt.Errorf("%s is empty and no valid replacement account was found: %w", role.Label, err)
 			}
@@ -342,16 +342,16 @@ func (s *TaxAccountService) repairInvalidRequiredAccounts(settings *models.TaxAc
 		}
 
 		account, err := s.loadAccount(role.AccountID)
-		if err == nil && accountMatchesRole(account, role.AllowedTypes) {
+		if err == nil && accountMatchesRole(account, role.AllowedTypes) && (role.FieldName != "sales_output_vat" || IsSalesOutputVATAccountAllowed(account)) {
 			continue
 		}
 
-		replacementID, replaceErr := s.findDefaultAccountID(role.DefaultCodes, role.AllowedTypes)
+		replacementID, replaceErr := s.findDefaultForRole(role)
 		if replaceErr != nil {
 			if err != nil {
 				return false, fmt.Errorf("%s account %d cannot be loaded and no replacement was found: %w", role.Label, role.AccountID, replaceErr)
 			}
-			return false, fmt.Errorf("%s account %s (%s) has invalid type %s and no replacement was found: %w", role.Label, account.Code, account.Name, account.Type, replaceErr)
+			return false, fmt.Errorf("%s account %s (%s) is unsuitable (type %s) and no replacement was found: %w", role.Label, account.Code, account.Name, account.Type, replaceErr)
 		}
 		if replacementID != role.AccountID {
 			updates[role.ColumnName] = replacementID
@@ -388,6 +388,9 @@ func (s *TaxAccountService) validateSettingsAccounts(settings *models.TaxAccount
 		if err != nil {
 			return fmt.Errorf("%s account not found or inactive", role.Label)
 		}
+		if role.FieldName == "sales_output_vat" && !IsSalesOutputVATAccountAllowed(account) {
+			return fmt.Errorf("Sales Output VAT requires an active PPN Keluaran liability account, got %s (%s)", account.Code, account.Name)
+		}
 		if !accountMatchesRole(account, role.AllowedTypes) {
 			return fmt.Errorf("%s account must be %s account, got %s (%s - %s)", role.Label, strings.Join(role.AllowedTypes, " or "), account.Type, account.Code, account.Name)
 		}
@@ -416,6 +419,17 @@ func accountMatchesRole(account *models.Account, allowedTypes []string) bool {
 		}
 	}
 	return false
+}
+
+func (s *TaxAccountService) findDefaultForRole(role taxAccountRole) (uint, error) {
+	if role.FieldName == "sales_output_vat" {
+		account, err := (&TaxAccountHelper{db: s.db}).getFirstAvailableValidSalesOutputVATAccount(s.db, role.DefaultCodes...)
+		if err != nil {
+			return 0, fmt.Errorf("akun PPN Keluaran tidak tersedia: %w", err)
+		}
+		return account.ID, nil
+	}
+	return s.findDefaultAccountID(role.DefaultCodes, role.AllowedTypes)
 }
 
 func (s *TaxAccountService) findDefaultAccountID(codes []string, allowedTypes []string) (uint, error) {
@@ -739,6 +753,9 @@ func (s *TaxAccountService) GetAccountID(accountType string) (uint, error) {
 		}
 		return 0, fmt.Errorf("sales shipping revenue account not configured")
 	case "sales_output_vat":
+		if !IsSalesOutputVATAccountAllowed(&settings.SalesOutputVATAccount) {
+			return 0, fmt.Errorf("akun PPN Keluaran tidak valid")
+		}
 		return settings.SalesOutputVATAccountID, nil
 
 	// Purchase accounts

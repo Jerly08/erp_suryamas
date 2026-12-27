@@ -34,6 +34,7 @@ func newLegacyNonInvoiceFixture(t *testing.T) legacyNonInvoiceFixture {
 		&models.Account{},
 		&models.CashBank{},
 		&models.Payment{},
+		&models.PaymentDocument{},
 		&models.PaymentAllocation{},
 		&models.Purchase{},
 		&models.PurchasePayment{},

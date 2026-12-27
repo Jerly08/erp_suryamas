@@ -283,8 +283,14 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
 
         return safeName || safeCode;
     };
+    const targetId = watch('target_product_id');
+    const productionTarget = products.find(p => p.id === Number(targetId))?.production_kind;
+    const componentPrice = (p: Product) => p.is_assembly
+        ? p.cost_price || subCosts[p.id || 0] || 0
+        : (productionTarget && p.cost_price) || p.purchase_price || 0;
+    const [subCosts, setSubCosts] = useState<Record<number, number>>({});
     const componentProductOptions = products
-        .filter((product) => product.is_assembly !== true)
+        .filter((product) => product.id !== Number(targetId) && !product.is_service && (!product.is_assembly || (productionTarget && product.production_kind)))
         .map((product) => ({
             id: product.id || 0,
             name: `${product.code} - ${product.name}`,
@@ -356,6 +362,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                 setProducts(productResponse.data);
             }
             if (bomResponse.data) {
+                setSubCosts(Object.fromEntries(bomResponse.data.map(b => [b.target_product_id, b.total_cost])));
                 setExistingBOMProductIds(bomResponse.data.map((b: any) => b.target_product_id));
             }
         } catch (error) {
@@ -368,10 +375,10 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
         const product = products.find((p) => p.id === pId);
         if (product) {
             setValue(`items.${index}.component_product_id`, pId);
-            setValue(`items.${index}.unit_price`, product.purchase_price || 0);
+            setValue(`items.${index}.unit_price`, componentPrice(product));
             setValue(`items.${index}.base_unit`, product.unit || '');
             // Auto-fill current stock — user can see if order is needed
-            setValue(`items.${index}.base_quantity`, product.stock ?? 0);
+            setValue(`items.${index}.base_quantity`, (product.stock ?? 0) - (product.reserved_production || 0));
         }
     };
 
@@ -381,10 +388,10 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
             append({
                 component_product_id: item.component_product_id,
                 category_str: item.category_str,
-                base_quantity: product?.stock ?? 0,
+                base_quantity: (product?.stock ?? 0) - (product?.reserved_production ?? 0),
                 base_unit: item.base_unit || product?.unit || '',
                 notes: item.notes || '',
-                unit_price: product?.purchase_price || 0,
+                unit_price: product ? componentPrice(product) : 0,
                 requirement_quantity: item.requirement_quantity,
             });
         }
@@ -672,7 +679,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                                     >
                                                                         {watchedItems[index]?.base_quantity ?? 0}
                                                                     </Badge>
-                                                                    <Input size="sm" w="55px" {...register(`items.${index}.base_unit`)} placeholder="pcs" px={1} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                                                    <Input size="sm" isReadOnly w="55px" {...register(`items.${index}.base_unit`)} placeholder="pcs" px={1} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                                                 </HStack>
                                                             </Td>
                                                             <Td>

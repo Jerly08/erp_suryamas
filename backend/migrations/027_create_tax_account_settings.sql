@@ -140,8 +140,14 @@ END $$;
 
 -- Insert default configuration based on current hardcoded values (PostgreSQL compatible)
 DO $$
+DECLARE
+    output_vat_id bigint;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM tax_account_settings WHERE is_active = true) THEN
+    SELECT id INTO output_vat_id FROM accounts WHERE code IN ('2102-001', '2103') AND type = 'LIABILITY'
+              AND is_active AND NOT is_header AND deleted_at IS NULL
+              AND upper(name) ~ '(PPN (KELUARAN|OUTPUT|PAYABLE)|PAJAK KELUARAN|OUTPUT VAT|VAT OUTPUT|PAJAK PERTAMBAHAN NILAI KELUARAN)'
+            ORDER BY code LIMIT 1;
+    IF output_vat_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tax_account_settings WHERE is_active = true) THEN
         INSERT INTO tax_account_settings (
             sales_receivable_account_id,
             sales_cash_account_id,
@@ -164,7 +170,7 @@ BEGIN
             COALESCE((SELECT id FROM accounts WHERE code = '1102' AND is_active = true LIMIT 1), 
                      (SELECT id FROM accounts WHERE code = '1101' AND is_active = true LIMIT 1), 1), -- fallback to cash account
             COALESCE((SELECT id FROM accounts WHERE code = '4101' AND is_active = true LIMIT 1), 1),
-            COALESCE((SELECT id FROM accounts WHERE code = '2103' AND is_active = true LIMIT 1), 1),
+            output_vat_id,
             
             -- Purchase accounts (based on hardcoded values in services)
             COALESCE((SELECT id FROM accounts WHERE code = '2001' AND is_active = true LIMIT 1), 1),

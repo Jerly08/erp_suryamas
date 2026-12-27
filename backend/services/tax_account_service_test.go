@@ -82,6 +82,48 @@ func TestTaxAccountServiceRepairsInvalidPurchaseExpenseAccount(t *testing.T) {
 	}
 }
 
+func TestOutputVATRejectsCustomerAdvanceAndRepairsOldMapping(t *testing.T) {
+	db, fixture := seedRequiredTaxAccountFixture(t)
+	advance := createTaxTestAccount(t, db, "2190-001", "UANG MUKA PELANGGAN", models.AccountTypeLiability, models.CategoryCurrentLiability)
+	settings := createTaxSettingsFromFixture(t, db, fixture, fixture.expense.ID)
+	if err := db.Model(&settings).Update("sales_output_vat_account_id", advance.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	account, err := NewTaxAccountHelper(db).GetSalesOutputVATAccount(db)
+	if err != nil || account.ID != fixture.outputVAT.ID {
+		t.Fatalf("posting selected %+v, err %v", account, err)
+	}
+	service := NewTaxAccountService(db)
+	current, err := service.GetSettings()
+	if err != nil || current.SalesOutputVATAccountID != fixture.outputVAT.ID {
+		t.Fatalf("failed to repair VAT mapping: %+v, %v", current, err)
+	}
+	if _, err := service.UpdateSettings(settings.ID, &models.TaxAccountSettingsUpdateRequest{
+		SalesOutputVATAccountID: &advance.ID,
+	}, 1); err == nil {
+		t.Fatal("accepted a customer advance account for output VAT")
+	}
+}
+
+func TestOutputVATRequiresDedicatedPostingAccount(t *testing.T) {
+	db, fixture := seedRequiredTaxAccountFixture(t)
+	createTaxSettingsFromFixture(t, db, fixture, fixture.expense.ID)
+	if err := db.Model(&models.Account{}).Where("id = ?", fixture.outputVAT.ID).Update("is_header", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	createTaxTestAccount(t, db, "2103", "Accrued expenses", models.AccountTypeLiability, models.CategoryCurrentLiability)
+	if _, err := NewTaxAccountService(db).GetAccountID("sales_output_vat"); err == nil {
+		t.Fatal("repaired to an unrelated liability")
+	}
+	if _, err := NewTaxAccountHelper(db).GetSalesOutputVATAccount(db); err == nil {
+		t.Fatal("expected posting to fail without a valid output VAT account")
+	}
+	custom := createTaxTestAccount(t, db, "2299", "Output VAT - local", models.AccountTypeLiability, models.CategoryCurrentLiability)
+	if !IsSalesOutputVATAccountAllowed(&custom) {
+		t.Fatal("custom output VAT account rejected")
+	}
+}
+
 func TestTaxAccountServiceRepairsProductionLikeInvalidRequiredMappings(t *testing.T) {
 	db, fixture := seedRequiredTaxAccountFixture(t)
 	settings := models.TaxAccountSettings{

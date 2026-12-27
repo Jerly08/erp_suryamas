@@ -36,6 +36,7 @@ type salesCreditNotePlan struct {
 	TotalAmount         decimal.Decimal
 	StockRestorations   []salesCreditNoteStockRestoration
 	InventoryCostAmount decimal.Decimal
+	ProducedCost        decimal.Decimal
 }
 
 type salesCreditNoteStockRestoration struct {
@@ -43,6 +44,7 @@ type salesCreditNoteStockRestoration struct {
 	ProductID  uint
 	Quantity   int
 	UnitCost   decimal.Decimal
+	TotalCost  decimal.Decimal
 }
 
 type salesCreditNoteRequestedItem struct {
@@ -370,7 +372,7 @@ func buildSalesCreditNotePlan(
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, item.ProductID).Error; err != nil {
 			return plan, fmt.Errorf("failed to lock returned product %d: %w", item.ProductID, err)
 		}
-		if product.IsAssembly {
+		if product.IsKit() {
 			return plan, fmt.Errorf("retur untuk produk rakitan '%s' belum didukung secara otomatis; gunakan koreksi stok BOM yang disetujui", product.Name)
 		}
 
@@ -450,12 +452,25 @@ func buildSalesCreditNotePlan(
 		if !requested.product.IsService {
 			unitCost := creditNoteUnitCost(&requested.item, &requested.product)
 			costAmount := unitCost.Mul(decimal.NewFromInt(int64(requested.request.Quantity))).Round(2)
-			plan.InventoryCostAmount = plan.InventoryCostAmount.Add(costAmount)
+			if requested.product.IsProduced() {
+				original := decimal.NewFromFloat(requested.item.ActualCOGSAmount)
+				share := func(q int) decimal.Decimal {
+					return original.Mul(decimal.NewFromInt(int64(q))).DivRound(decimal.NewFromInt(int64(requested.item.Quantity)), 2)
+				}
+				previous := reservedQuantities[requested.item.ID]
+				costAmount = share(previous + requested.request.Quantity).Sub(share(previous))
+				if !costAmount.IsPositive() {
+					return plan, fmt.Errorf("nilai retur produksi tidak valid")
+				}
+				plan.ProducedCost = plan.ProducedCost.Add(costAmount)
+			} else {
+				plan.InventoryCostAmount = plan.InventoryCostAmount.Add(costAmount)
+			}
 			plan.StockRestorations = append(plan.StockRestorations, salesCreditNoteStockRestoration{
 				SaleItemID: requested.item.ID,
 				ProductID:  requested.product.ID,
 				Quantity:   requested.request.Quantity,
-				UnitCost:   unitCost,
+				UnitCost:   unitCost, TotalCost: costAmount,
 			})
 		}
 	}
@@ -709,6 +724,21 @@ func createSalesCreditNoteJournal(
 		Description:  fmt.Sprintf("Kurangi piutang usaha - %s", saleReturn.CreditNoteNumber),
 	})
 
+	if plan.ProducedCost.IsPositive() {
+		cogs, err := taxHelper.GetCOGSAccount(tx)
+		if err != nil {
+			return nil, err
+		}
+		fg, err := productionAccount(tx, productionFinished)
+		if err != nil {
+			return nil, err
+		}
+		if !originalJournalHasCOGSAndInventory(originalJournal, uint64(cogs.ID), fg) {
+			return nil, fmt.Errorf("jurnal produksi asal tidak cocok")
+		}
+		lines = append(lines, JournalLineRequest{AccountID: fg, DebitAmount: plan.ProducedCost, Description: "Retur hasil produksi " + saleReturn.CreditNoteNumber},
+			JournalLineRequest{AccountID: uint64(cogs.ID), CreditAmount: plan.ProducedCost, Description: "Pembalikan HPP " + saleReturn.CreditNoteNumber})
+	}
 	if plan.InventoryCostAmount.GreaterThan(decimal.NewFromFloat(salesCreditNoteTolerance)) {
 		cogsAccount, err := taxHelper.GetCOGSAccount(tx)
 		if err != nil {
@@ -792,10 +822,14 @@ func restoreSalesCreditNoteStock(
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, restore.ProductID).Error; err != nil {
 		return fmt.Errorf("failed to lock product stock for credit note: %w", err)
 	}
-	if product.IsService || product.IsAssembly {
+	if product.IsService || product.IsKit() {
 		return fmt.Errorf("produk retur tidak dapat diproses sebagai persediaan")
 	}
-	if err := tx.Model(&models.Product{}).Where("id = ?", product.ID).
+	if product.IsProduced() {
+		if err := changeProducedStock(tx, &product, restore.Quantity, restore.TotalCost); err != nil {
+			return err
+		}
+	} else if err := tx.Model(&models.Product{}).Where("id = ?", product.ID).
 		Updates(map[string]interface{}{
 			"stock":      gorm.Expr("stock + ?", restore.Quantity),
 			"updated_at": time.Now(),
@@ -811,7 +845,7 @@ func restoreSalesCreditNoteStock(
 		Type:            models.InventoryTypeIn,
 		Quantity:        restore.Quantity,
 		UnitCost:        unitCost.InexactFloat64(),
-		TotalCost:       unitCost.Mul(decimal.NewFromInt(int64(restore.Quantity))).Round(2).InexactFloat64(),
+		TotalCost:       restore.TotalCost.InexactFloat64(),
 		RemainingQty:    restore.Quantity,
 		Notes:           fmt.Sprintf("Retur dari credit note %s", creditNoteNumber),
 		TransactionDate: returnDate,

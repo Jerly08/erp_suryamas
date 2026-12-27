@@ -112,6 +112,15 @@ func TestListPaymentTransactionsCombinesInvoiceReceiptsAndOutgoingPayments(t *te
 		AllocatedAmount: 150_000,
 	}).Error)
 
+	// A receipt allocated to an invoice also writes its history to sale_payments.
+	// Keep that history out of the unified list, including counts and pagination.
+	linkedReceipt := saleReceipt
+	linkedReceipt.ID = 0
+	linkedReceipt.Amount = legacyReceipt.Amount
+	linkedReceipt.PaymentDate = legacyReceipt.Date
+	linkedReceipt.Reference = fmt.Sprintf("Payment ID: %d", legacyReceipt.ID)
+	require.NoError(t, db.Create(&linkedReceipt).Error)
+
 	nonInvoicePayment := models.Payment{
 		Code:        "PAY-EXPENSE-0001",
 		ContactID:   vendor.ID,
@@ -223,6 +232,31 @@ func TestListPaymentTransactionsCombinesInvoiceReceiptsAndOutgoingPayments(t *te
 	require.NoError(t, err)
 	require.Equal(t, int64(2), outgoing.Total)
 	require.Len(t, outgoing.Data, 2)
+
+	// An independent installment for the same amount on the same date must survive.
+	installment := linkedReceipt
+	installment.ID = 0
+	installment.Reference = "TRANSFER-002"
+	require.NoError(t, db.Create(&installment).Error)
+	filter := PaymentTransactionListFilter{Page: 1, Limit: 2, Kind: "RECEIPT", Search: sale.InvoiceNumber}
+	page, err := service.ListPaymentTransactions(filter)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), page.Total)
+	require.Equal(t, 2, page.TotalPages)
+	require.Len(t, page.Data, 2)
+	filter.Page = 2
+	last, err := service.ListPaymentTransactions(filter)
+	require.NoError(t, err)
+	require.Len(t, last.Data, 1)
+	var ids []string
+	for _, item := range append(page.Data, last.Data...) {
+		ids = append(ids, item.RowID)
+	}
+	require.ElementsMatch(t, []string{
+		fmt.Sprintf("PAYMENT-%d", legacyReceipt.ID),
+		fmt.Sprintf("SALE_PAYMENT-%d", saleReceipt.ID),
+		fmt.Sprintf("SALE_PAYMENT-%d", installment.ID),
+	}, ids)
 }
 
 func uintToString(value uint) string {

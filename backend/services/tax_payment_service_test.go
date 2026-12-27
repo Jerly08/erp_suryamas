@@ -106,9 +106,9 @@ func TestCreatePPNPaymentUsesSSOTBalancesWhenAccountBalanceStale(t *testing.T) {
 
 	require.NoError(t, db.Create(&models.Contact{
 		ID:   1,
-		Code: "TAX-001",
-		Name: "Negara",
-		Type: "VENDOR",
+		Code: "CUST-001",
+		Name: "Pelanggan",
+		Type: "CUSTOMER",
 	}).Error)
 
 	bankAccount := createTestAccount(t, db, "1101-001", "BANK TEST", models.AccountTypeAsset, 1000)
@@ -139,27 +139,73 @@ func TestCreatePPNPaymentUsesSSOTBalancesWhenAccountBalanceStale(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&cashBank).Error)
 
+	equity := createTestAccount(t, db, "3105", "Ekuitas saldo awal", models.AccountTypeEquity, 1000)
+	ar := createTestAccount(t, db, "1102-001", "Piutang", models.AccountTypeAsset, 110)
+	ap := createTestAccount(t, db, "2101-001", "Utang", models.AccountTypeLiability, 50)
+	opening := createPostedSSOTJournal(t, db, "OPENING", nil, "OPENING-BANK", []models.SSOTJournalLine{
+		makeSSOTLine(1, uint64(bankAccount.ID), 1000, 0, "Opening bank"),
+		makeSSOTLine(2, uint64(equity.ID), 0, 1000, "Opening equity"),
+	})
 	createPostedSSOTJournal(t, db, models.SSOTSourceTypeSale, nil, "SALE-PPN", []models.SSOTJournalLine{
 		makeSSOTLine(1, uint64(ppnOutputAccount.ID), 0, 110, "PPN Keluaran"),
-		makeSSOTLine(2, uint64(bankAccount.ID), 110, 0, "Counter"),
+		makeSSOTLine(2, uint64(ar.ID), 110, 0, "Piutang"),
 	})
 	createPostedSSOTJournal(t, db, models.SSOTSourceTypePurchase, nil, "PURCHASE-PPN", []models.SSOTJournalLine{
 		makeSSOTLine(1, uint64(ppnInputAccount.ID), 50, 0, "PPN Masukan"),
-		makeSSOTLine(2, uint64(bankAccount.ID), 0, 50, "Counter"),
+		makeSSOTLine(2, uint64(ap.ID), 0, 50, "Utang"),
 	})
 
 	service := NewTaxPaymentService(db)
-	payment, err := service.CreatePPNPayment(CreatePPNPaymentRequest{
+	req := CreatePPNPaymentRequest{
 		PPNType:    "INPUT",
 		Date:       time.Date(2026, 3, 24, 11, 0, 0, 0, time.UTC),
 		CashBankID: cashBank.ID,
 		Notes:      "test setor ppn",
-	}, user.ID)
+	}
+
+	// A pre-filled bank balance with no opening movement used to become -60.
+	// Reject the incomplete history before writing any payment or journal.
+	_, err = service.CreatePPNPayment(req, user.ID)
+	require.ErrorContains(t, err, "rekonsiliasi")
+	var count int64
+	require.NoError(t, db.Model(&models.Payment{}).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, db.Model(&models.SSOTJournalEntry{}).Count(&count).Error)
+	require.EqualValues(t, 3, count)
+	var before models.CashBank
+	require.NoError(t, db.First(&before, cashBank.ID).Error)
+	require.Equal(t, 1000.0, before.Balance)
+	require.NoError(t, db.Create(&models.CashBankTransaction{
+		CashBankID: cashBank.ID, ReferenceType: TransactionTypeOpeningBalance, ReferenceID: uint(opening.ID),
+		Amount: 1000, BookAmountIDR: 1000, BalanceAfter: 1000, TransactionDate: opening.EntryDate,
+	}).Error)
+
+	payment, err := service.CreatePPNPayment(req, user.ID)
 	require.NoError(t, err)
 	require.NotNil(t, payment)
 	require.InDelta(t, 60, payment.Amount, 0.01)
+	require.Equal(t, "TAX-PPN", payment.Contact.Code)
+	require.NotEqualValues(t, 1, payment.ContactID)
 
 	var refreshedCashBank models.CashBank
 	require.NoError(t, db.First(&refreshedCashBank, cashBank.ID).Error)
 	require.InDelta(t, 940, refreshedCashBank.Balance, 0.01)
+	require.InDelta(t, 940, refreshedCashBank.BookBalanceIDR, 0.01)
+	requireAccountBalance(t, db, bankAccount.ID, 940)
+	require.NoError(t, validateRemittanceBalance(db, &refreshedCashBank))
+	var movement models.CashBankTransaction
+	require.NoError(t, db.Where("reference_type = ? AND reference_id = ?", "PAYMENT", payment.ID).First(&movement).Error)
+	require.Equal(t, -60.0, movement.Amount)
+	require.Equal(t, -60.0, movement.BookAmountIDR)
+	require.Equal(t, 940.0, movement.BalanceAfter)
+	require.NotNil(t, payment.JournalEntryID)
+	assertJournalLineTotals(t, db, uint64(*payment.JournalEntryID), map[string][2]float64{
+		"2102-001": {110, 0},
+		"2102-002": {0, 50},
+		"1101-001": {0, 60},
+	})
+	_, err = service.CreatePPNPayment(req, user.ID)
+	require.ErrorContains(t, err, "tidak ada PPN")
+	require.NoError(t, db.Model(&models.CashBankTransaction{}).Count(&count).Error)
+	require.EqualValues(t, 2, count)
 }

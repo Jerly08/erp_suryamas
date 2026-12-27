@@ -257,6 +257,7 @@
     }
   },
   "navigation": {
+    "manufacturing": "Manufacturing",
     "dashboard": "Dashboard",
     "accounts": "Accounts",
     "products": "Items & Benchmarks",

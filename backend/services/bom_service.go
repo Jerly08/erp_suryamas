@@ -69,7 +69,7 @@ func (s *BOMService) SyncBOMCostsForProduct(productID uint, newPrice float64) er
 			}
 
 			// Update the BOM's total cost (stored as cost per 1 output unit)
-			if err := tx.Model(&models.BOM{}).Where("id = ?", bomID).Update("total_cost", newBOMTotalCost).Error; err != nil {
+			if err := tx.Model(&models.BOM{}).Where("id = ?", bomID).Updates(map[string]interface{}{"total_cost": newBOMTotalCost, "revision": gorm.Expr("revision + 1")}).Error; err != nil {
 				return fmt.Errorf("failed to update BOM %d total cost: %v", bomID, err)
 			}
 
@@ -92,7 +92,7 @@ func (s *BOMService) SyncBOMCostsForProduct(productID uint, newPrice float64) er
 				return fmt.Errorf("failed to fetch BOM %d to update target product: %v", bomID, err)
 			}
 
-			if err := tx.Model(&models.Product{}).Where("id = ?", bom.TargetProductID).Updates(map[string]interface{}{
+			if err := tx.Model(&models.Product{}).Where("id = ? AND COALESCE(production_kind, '') NOT IN ('SEMI','FINISHED')", bom.TargetProductID).Updates(map[string]interface{}{
 				"cost_price":     newBOMTotalCost,
 				"purchase_price": newBOMTotalCost,
 			}).Error; err != nil {

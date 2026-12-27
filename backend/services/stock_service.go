@@ -1,9 +1,10 @@
 package services
 
 import (
+	"app-sistem-akuntansi/models"
 	"fmt"
 	"gorm.io/gorm"
-	"app-sistem-akuntansi/models"
+	"gorm.io/gorm/clause"
 )
 
 // StockService handles stock/inventory operations
@@ -25,7 +26,7 @@ func (s *StockService) ReduceStock(productID uint, quantity int, tx *gorm.DB) er
 
 	// Get product
 	var product models.Product
-	if err := dbToUse.First(&product, productID).Error; err != nil {
+	if err := dbToUse.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, productID).Error; err != nil {
 		return fmt.Errorf("product not found: %v", err)
 	}
 
@@ -35,8 +36,11 @@ func (s *StockService) ReduceStock(productID uint, quantity int, tx *gorm.DB) er
 	}
 
 	// Check available stock
-	if product.Stock < quantity {
-		return fmt.Errorf("insufficient stock: available %d, requested %d", product.Stock, quantity)
+	if product.IsProduced() {
+		return fmt.Errorf("use production valuation for %s", product.Code)
+	}
+	if product.Stock-product.ReservedProduction < quantity {
+		return fmt.Errorf("insufficient stock: available %d, requested %d", product.Stock-product.ReservedProduction, quantity)
 	}
 
 	// Reduce stock
@@ -53,7 +57,7 @@ func (s *StockService) RestoreStock(productID uint, quantity int, tx *gorm.DB) e
 
 	// Get product
 	var product models.Product
-	if err := dbToUse.First(&product, productID).Error; err != nil {
+	if err := dbToUse.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, productID).Error; err != nil {
 		return fmt.Errorf("product not found: %v", err)
 	}
 
@@ -62,7 +66,9 @@ func (s *StockService) RestoreStock(productID uint, quantity int, tx *gorm.DB) e
 		return nil // No stock management needed for services
 	}
 
-	// Restore stock
+	if product.IsProduced() {
+		return fmt.Errorf("use production valuation for %s", product.Code)
+	}
 	product.Stock += quantity
 	return dbToUse.Save(&product).Error
 }
@@ -73,7 +79,7 @@ func (s *StockService) GetStock(productID uint) (int, error) {
 	if err := s.db.First(&product, productID).Error; err != nil {
 		return 0, fmt.Errorf("product not found: %v", err)
 	}
-	return product.Stock, nil
+	return product.Stock - product.ReservedProduction, nil
 }
 
 // CheckStock checks if sufficient stock is available

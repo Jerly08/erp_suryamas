@@ -276,7 +276,7 @@ func (pc *ProductController) AdjustStock(c *gin.Context) {
 		return
 	}
 
-	if product.IsService || product.IsAssembly {
+	if product.IsService || product.IsAssembly || product.ReservedProduction > 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Stock adjustment is only allowed for stock-managed products"})
 		return
 	}
@@ -334,7 +334,7 @@ func (pc *ProductController) Opname(c *gin.Context) {
 		return
 	}
 
-	if product.IsService || product.IsAssembly {
+	if product.IsService || product.IsAssembly || product.ReservedProduction > 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Stock opname is only allowed for stock-managed products"})
 		return
 	}
@@ -461,8 +461,13 @@ func (pc *ProductController) CreateProduct(c *gin.Context) {
 		return
 	}
 
-	if err := pc.DB.Create(&product).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create product"})
+	if product.Stock > 0 && (product.IsAssembly || product.CostPrice < 0.005) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Stok awal memerlukan harga pokok dan produk non-rakitan", "field": "stock"})
+		return
+	}
+	if err := services.CreateProductWithOpening(pc.DB, &product, c.GetUint("user_id")); err != nil {
+		log.Printf("Create product %s: %v", product.Code, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal menyimpan produk dan saldo awal persediaan"})
 		return
 	}
 
@@ -597,6 +602,13 @@ func (pc *ProductController) UpdateProduct(c *gin.Context) {
 		"barcode", "sku", "weight", "dimensions", "is_active", "is_service", "is_assembly",
 		"taxable", "image_path", "notes", "default_expense_account_id",
 	}
+	if product.ProductionKind != "" || product.ReservedProduction > 0 {
+		if !updateData.IsActive || product.Unit != updateData.Unit || product.IsAssembly != updateData.IsAssembly || updateData.IsService {
+			c.JSON(409, gin.H{"error": "SKU produksi aktif: jenis dan satuan stok dikunci"})
+			return
+		}
+		updateFields = []string{"code", "name", "description", "category_id", "warehouse_location_id", "brand", "model", "sale_price", "barcode", "sku", "taxable", "image_path", "notes", "default_expense_account_id"}
+	}
 	if err := pc.DB.Model(&product).Select(updateFields).Updates(updateData).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update product"})
 		return
@@ -657,6 +669,10 @@ func (pc *ProductController) DeleteProduct(c *gin.Context) {
 		return
 	}
 
+	if product.ProductionKind != "" || product.ReservedProduction > 0 {
+		c.JSON(409, gin.H{"error": "SKU produksi tidak dapat dihapus"})
+		return
+	}
 	// Soft delete
 	if err := pc.DB.Delete(&product).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete product"})
@@ -775,7 +791,7 @@ func (pc *ProductController) ImportProducts(c *gin.Context) {
 				if p.PurchasePrice > 0 {
 					updateFields["purchase_price"] = p.PurchasePrice
 				}
-				if p.CostPrice > 0 {
+				if p.CostPrice > 0 && existing.ProductionKind == "" {
 					updateFields["cost_price"] = p.CostPrice
 				}
 				if p.SalePrice > 0 {
@@ -784,7 +800,7 @@ func (pc *ProductController) ImportProducts(c *gin.Context) {
 				if p.Code != "" && existing.Code == "" {
 					updateFields["code"] = p.Code
 				}
-				if p.Unit != "" {
+				if p.Unit != "" && existing.ProductionKind == "" {
 					updateFields["unit"] = p.Unit
 				}
 				if p.CategoryID != nil && *p.CategoryID != 0 {
