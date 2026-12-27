@@ -56,6 +56,9 @@ func SetupSettingsRoutes(v1 *gin.RouterGroup, protected *gin.RouterGroup, db *go
 
 		// Initialize COA (One-time setup)
 		settings.POST("/initialize-coa", settingsController.InitializeCOA)
+		chart := controllers.ProductionController{DB: db}
+		settings.GET("/manufacturing-accounts", chart.Accounts)
+		settings.PUT("/manufacturing-accounts", middleware.RoleRequired("admin", "finance", "finance_manager"), chart.Accounts)
 	}
 
 	// Tax Account Settings routes (admin and finance)

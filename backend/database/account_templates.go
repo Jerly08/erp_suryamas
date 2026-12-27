@@ -98,8 +98,7 @@ func GetStandardCOA(companyType string) []models.Account {
 	case models.CompanyTypeManufacturing:
 		specificAccounts = getManufacturingAccounts()
 	default:
-		// Default to Service if unknown, or maybe empty?
-		specificAccounts = getServiceAccounts()
+		return nil
 	}
 
 	// Merge lists
@@ -170,7 +169,7 @@ func getTradingAccounts() []models.Account {
 
 		// COGS
 		{Code: "5000", Name: "HARGA POKOK PENJUALAN", Type: models.AccountTypeExpense, Category: models.CategoryCostOfGoodsSold, Level: 1, IsHeader: true, IsActive: true, IsSystemCritical: true},
-		{Code: "5101", Name: "PEMBELIAN BARANG DAGANG", Type: models.AccountTypeExpense, Category: models.CategoryCostOfGoodsSold, Level: 2, IsHeader: false, IsActive: true},
+		{Code: "5101", Name: "HARGA POKOK PENJUALAN", Type: models.AccountTypeExpense, Category: models.CategoryCostOfGoodsSold, Level: 2, IsHeader: false, IsActive: true},
 		{Code: "5102", Name: "BIAYA ANGKUT PEMBELIAN", Type: models.AccountTypeExpense, Category: models.CategoryFreightIn, Level: 2, IsHeader: false, IsActive: true},
 		{Code: "5103", Name: "POTONGAN PEMBELIAN", Type: models.AccountTypeExpense, Category: models.CategoryPurchaseReturns, Level: 2, IsHeader: false, IsActive: true},
 
@@ -214,8 +213,8 @@ func getManufacturingAccounts() []models.Account {
 		// ASSETS - Inventory
 		{Code: "1103", Name: "PERSEDIAAN", Type: models.AccountTypeAsset, Category: models.CategoryCurrentAsset, Level: 3, IsHeader: true, IsActive: true, IsSystemCritical: true},
 		{Code: "1103-001", Name: "PERSEDIAAN BAHAN BAKU", Type: models.AccountTypeAsset, Category: models.CategoryCurrentAsset, Level: 4, IsHeader: false, IsActive: true, IsSystemCritical: true},
-		{Code: "1103-002", Name: "PERSEDIAAN BARANG DALAM PROSES", Type: models.AccountTypeAsset, Category: models.CategoryCurrentAsset, Level: 4, IsHeader: false, IsActive: true, IsSystemCritical: true},
-		{Code: "1103-003", Name: "PERSEDIAAN BARANG JADI", Type: models.AccountTypeAsset, Category: models.CategoryCurrentAsset, Level: 4, IsHeader: false, IsActive: true, IsSystemCritical: true},
+		{Code: "1103-102", Name: "PERSEDIAAN BARANG DALAM PROSES", Type: models.AccountTypeAsset, Category: models.CategoryCurrentAsset, Level: 4, IsHeader: false, IsActive: true, IsSystemCritical: true},
+		{Code: "1103-103", Name: "PERSEDIAAN HASIL PRODUKSI", Type: models.AccountTypeAsset, Category: models.CategoryCurrentAsset, Level: 4, IsHeader: false, IsActive: true, IsSystemCritical: true},
 
 		// REVENUE
 		{Code: "4000", Name: "PENDAPATAN", Type: models.AccountTypeRevenue, Category: models.CategoryOperatingRevenue, Level: 1, IsHeader: true, IsActive: true, IsSystemCritical: true},
@@ -226,7 +225,9 @@ func getManufacturingAccounts() []models.Account {
 
 		// COGS / COGM
 		{Code: "5000", Name: "HARGA POKOK PRODUKSI", Type: models.AccountTypeExpense, Category: models.CategoryCostOfGoodsSold, Level: 1, IsHeader: true, IsActive: true, IsSystemCritical: true},
-		{Code: "5101", Name: "BIAYA BAHAN BAKU", Type: models.AccountTypeExpense, Category: models.CategoryDirectMaterial, Level: 2, IsHeader: false, IsActive: true},
+		{Code: "5101", Name: "HARGA POKOK PENJUALAN PRODUK JADI", Type: models.AccountTypeExpense, Category: models.CategoryCostOfGoodsSold, IsSystemCritical: true, Level: 2, IsHeader: false, IsActive: true},
+		{Code: "2181", Name: "AKRUAL TENAGA KERJA PRODUKSI", Type: models.AccountTypeLiability, Category: models.CategoryCurrentLiability, Level: 3, IsActive: true, IsSystemCritical: true},
+		{Code: "2182", Name: "AKRUAL OVERHEAD PRODUKSI", Type: models.AccountTypeLiability, Category: models.CategoryCurrentLiability, Level: 3, IsActive: true, IsSystemCritical: true},
 		{Code: "5102", Name: "BIAYA TENAGA KERJA LANGSUNG", Type: models.AccountTypeExpense, Category: models.CategoryDirectLabor, Level: 2, IsHeader: false, IsActive: true},
 		{Code: "5103", Name: "BIAYA OVERHEAD PABRIK", Type: models.AccountTypeExpense, Category: models.CategoryManufacturingOverhead, Level: 2, IsHeader: true, IsActive: true},
 		{Code: "5103-001", Name: "LISTRIK PABRIK", Type: models.AccountTypeExpense, Category: models.CategoryManufacturingOverhead, Level: 3, IsHeader: false, IsActive: true},

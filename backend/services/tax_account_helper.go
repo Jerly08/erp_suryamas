@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -16,7 +17,6 @@ import (
 type TaxAccountHelper struct {
 	db                *gorm.DB
 	taxAccountService *TaxAccountService
-	cachedSettings    *models.TaxAccountSettings
 }
 
 // NewTaxAccountHelper creates a new instance of TaxAccountHelper.
@@ -29,12 +29,11 @@ func NewTaxAccountHelper(db *gorm.DB) *TaxAccountHelper {
 
 // LoadSettings loads the current tax account settings.
 func (h *TaxAccountHelper) LoadSettings() error {
-	settings, err := h.loadFreshSettings(nil)
+	_, err := h.loadFreshSettings(nil)
 	if err != nil {
 		log.Printf("WARNING [TaxAccountHelper] Failed to load tax account settings: %v", err)
 		return err
 	}
-	h.cachedSettings = settings
 	return nil
 }
 
@@ -52,7 +51,6 @@ func (h *TaxAccountHelper) loadFreshSettings(tx *gorm.DB) (*models.TaxAccountSet
 		return nil, err
 	}
 
-	h.cachedSettings = &settings
 	return &settings, nil
 }
 
@@ -214,13 +212,42 @@ func (h *TaxAccountHelper) GetTaxPayableAccount(tx *gorm.DB) (*models.Account, e
 	return h.getAccountByCode(tx, "2102-003")
 }
 
+// Keep the active mapping stable until the purchase or sale is posted.
+func (h *TaxAccountHelper) stockSettings(tx *gorm.DB) (*models.TaxAccountSettings, error) {
+	if tx == nil {
+		return h.loadFreshSettings(nil)
+	}
+	settings, err := activeChart(tx, "SHARE")
+	return &settings, err
+}
+
+func (h *TaxAccountHelper) productionDetail(tx *gorm.DB, settings *models.TaxAccountSettings, key string) (*models.Account, error) {
+	ids := mappedIDs(settings)
+	for _, r := range ids.roles() {
+		if r.key == key && *r.id != 0 {
+			a, err := h.loadConfiguredAccount(tx, *r.id)
+			if err == nil && r.accepts(*a) {
+				return a, nil
+			}
+			break
+		}
+	}
+	return nil, errProductionChart
+}
+
 // GetInventoryAccount returns the configured Inventory account or fallback.
 func (h *TaxAccountHelper) GetInventoryAccount(tx *gorm.DB) (*models.Account, error) {
-	settings, err := h.loadFreshSettings(tx)
+	settings, err := h.stockSettings(tx)
 	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errProductionChart
+		}
 		return h.getAccountByCode(tx, "1103-001")
 	}
 
+	if hasProductionFields(*settings) {
+		return h.productionDetail(tx, settings, "raw")
+	}
 	if settings.InventoryAccountID != nil && *settings.InventoryAccountID > 0 {
 		if account, loadErr := h.loadConfiguredAccount(tx, *settings.InventoryAccountID); loadErr == nil {
 			log.Printf("INFO [TaxAccountHelper] Using configured Inventory account: %s (%s)", account.Code, account.Name)
@@ -234,11 +261,17 @@ func (h *TaxAccountHelper) GetInventoryAccount(tx *gorm.DB) (*models.Account, er
 
 // GetCOGSAccount returns the configured COGS account or fallback.
 func (h *TaxAccountHelper) GetCOGSAccount(tx *gorm.DB) (*models.Account, error) {
-	settings, err := h.loadFreshSettings(tx)
+	settings, err := h.stockSettings(tx)
 	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errProductionChart
+		}
 		return h.getAccountByCode(tx, "5101")
 	}
 
+	if hasProductionFields(*settings) {
+		return h.productionDetail(tx, settings, "cogs")
+	}
 	if settings.COGSAccountID != nil && *settings.COGSAccountID > 0 {
 		if account, loadErr := h.loadConfiguredAccount(tx, *settings.COGSAccountID); loadErr == nil {
 			log.Printf("INFO [TaxAccountHelper] Using configured COGS account: %s (%s)", account.Code, account.Name)

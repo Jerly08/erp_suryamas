@@ -2,15 +2,19 @@
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 WITH mapping AS (
  SELECT coalesce((SELECT a.code FROM tax_account_settings t JOIN accounts a
-      ON a.id=t.inventory_account_id WHERE t.is_active AND a.deleted_at IS NULL AND a.is_active
-      ORDER BY t.updated_at DESC,t.id DESC LIMIT 1),'1103-001') AS raw_code
+      ON a.id=t.inventory_account_id WHERE t.is_active AND t.deleted_at IS NULL
+      ORDER BY t.updated_at DESC,t.id DESC LIMIT 1),'1103-001') AS raw_code,
+    coalesce((SELECT a.code FROM tax_account_settings t JOIN accounts a ON a.id=t.wip_account_id
+     WHERE t.is_active AND t.deleted_at IS NULL ORDER BY t.updated_at DESC,t.id DESC LIMIT 1),'1103-102') AS wip_code,
+    coalesce((SELECT a.code FROM tax_account_settings t JOIN accounts a ON a.id=t.finished_account_id
+     WHERE t.is_active AND t.deleted_at IS NULL ORDER BY t.updated_at DESC,t.id DESC LIMIT 1),'1103-103') AS finished_code
 ), expected AS (
  SELECT raw_code AS code, 'Bahan & dagang' AS bucket,
     coalesce(sum(p.stock*coalesce(nullif(p.cost_price,0),p.purchase_price,0)),0) AS valuation
  FROM mapping LEFT JOIN products p ON p.deleted_at IS NULL AND NOT p.is_service AND NOT p.is_assembly
    AND p.production_kind NOT IN ('FINISHED','SEMI') GROUP BY raw_code
- UNION ALL SELECT '1103-102','Dalam proses',coalesce(sum(materials+labor+overhead-received),0) FROM production_orders
- UNION ALL SELECT '1103-103','Hasil produksi',coalesce(sum(production_value),0) FROM products
+ UNION ALL SELECT (SELECT wip_code FROM mapping),'Dalam proses',coalesce(sum(materials+labor+overhead-received),0) FROM production_orders
+ UNION ALL SELECT (SELECT finished_code FROM mapping),'Hasil produksi',coalesce(sum(production_value),0) FROM products
    WHERE deleted_at IS NULL AND production_kind IN ('SEMI','FINISHED')
 ), gl AS (
  SELECT l.account_id, sum(l.debit_amount-l.credit_amount) AS balance

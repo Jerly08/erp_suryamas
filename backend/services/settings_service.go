@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"log"
 	"math"
 	"reflect"
@@ -24,38 +25,47 @@ type SettingsService struct {
 
 // InitializeCOA sets the company type and triggers account seeding
 func (s *SettingsService) InitializeCOA(companyType string, userID uint) error {
-	var settings models.Settings
-	if err := s.db.First(&settings).Error; err != nil {
-		return fmt.Errorf("failed to get settings: %v", err)
+	if companyType != models.CompanyTypeService && companyType != models.CompanyTypeTrading && companyType != models.CompanyTypeManufacturing {
+		return errors.New("invalid company type")
 	}
-
-	// Double check if already set
-	if settings.CompanyType != "" {
-		return errors.New("company type is already set and cannot be changed")
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var settings models.Settings
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&settings).Error; err != nil {
+			return err
+		}
+		if settings.CompanyType != "" {
+			return errors.New("company type is already set and cannot be changed")
+		}
+		if err := tx.Model(&settings).Updates(map[string]any{"company_type": companyType, "updated_by": userID}).Error; err != nil {
+			return err
+		}
+		// Fresh databases can contain placeholder accounts from legacy bootstrap
+		// migrations. Only normalize exact placeholders without postings.
+		for _, a := range database.GetStandardCOA(companyType) {
+			placeholder := map[string]string{"2103": "PPN KELUARAN", "4101": "Pendapatan Penjualan"}[a.Code]
+			if placeholder == "" {
+				continue
+			}
+			if err := tx.Model(&models.Account{}).Where("code=? AND name=? AND type=? AND balance=0 AND coalesce(category,'')='' AND NOT EXISTS (SELECT 1 FROM unified_journal_lines WHERE account_id=accounts.id)", a.Code, placeholder, a.Type).Updates(map[string]any{"name": a.Name, "category": a.Category, "level": a.Level, "is_header": true}).Error; err != nil {
+				return err
+			}
+		}
+		if err := database.SeedAccountsImproved(tx); err != nil {
+			return err
+		}
+		if companyType == models.CompanyTypeManufacturing {
+			if err := EnsureManufacturingAccounts(tx, userID); err != nil {
+				return err
+			}
+			return validateProductionAccounts(tx)
+		}
+		return nil
+	})
+	if err == nil {
+		ClearSettingsCache()
+		InvalidateCompanyTypeCache()
 	}
-
-	// Update CompanyType
-	updates := map[string]interface{}{
-		"company_type": companyType,
-		"updated_by":   userID,
-	}
-
-	if err := s.db.Model(&settings).Updates(updates).Error; err != nil {
-		return fmt.Errorf("failed to update company type: %v", err)
-	}
-
-	// Invalidate cache
-	settingsCacheMutex.Lock()
-	settingsCache = nil
-	settingsCacheMutex.Unlock()
-
-	// Trigger seeding
-	log.Printf("🚀 Initializing COA used type: %s", companyType)
-	if err := database.SeedAccountsImproved(s.db); err != nil {
-		return fmt.Errorf("failed to seed accounts: %v", err)
-	}
-
-	return nil
+	return err
 }
 
 // Simple in-memory cache for settings (process-local)
@@ -133,6 +143,15 @@ func (s *SettingsService) UpdateSettings(updates map[string]interface{}, userID 
 		}
 	}
 
+	// Only InitializeCOA may select the chart.
+	for k, v := range updates {
+		if strings.EqualFold(strings.ReplaceAll(k, "_", ""), "companytype") {
+			if v != settings.CompanyType {
+				return errors.New("company type cannot be changed")
+			}
+			delete(updates, k)
+		}
+	}
 	// Normalize fields (frontend-backend sync)
 	if v, ok := updates["fiscal_year_start"].(string); ok && v != "" {
 		updates["fiscal_year_start"] = s.normalizeFiscalYearStart(v)
@@ -648,6 +667,7 @@ func (s *SettingsService) ResetToDefaults(userID uint) error {
 
 	// Keep the ID and preserve existing next numbers to avoid conflicts
 	defaultSettings.ID = settings.ID
+	defaultSettings.CompanyType = settings.CompanyType
 	defaultSettings.CreatedAt = settings.CreatedAt
 	defaultSettings.InvoiceNextNumber = settings.InvoiceNextNumber
 	defaultSettings.SalesNextNumber = settings.SalesNextNumber

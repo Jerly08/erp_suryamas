@@ -1029,7 +1029,7 @@ func TestPurchaseApprovalTracksStockOnceAndRollsBackFailedBatch(t *testing.T) {
 func TestCancelPostedCreditPurchaseReversesCardStockAndJournal(t *testing.T) {
 	f := newPurchaseWorkflowFixture(t)
 	db := f.db
-	require.NoError(t, db.AutoMigrate(&models.SaleBackorderAllocation{}))
+	require.NoError(t, db.AutoMigrate(&models.TaxAccountSettings{}, &models.SaleBackorderAllocation{}))
 	product := models.Product{Code: "SKU-R", Name: "Driver", Stock: 2, CostPrice: 500}
 	require.NoError(t, db.Create(&product).Error)
 	po, item := f.createDraftPurchase(t, "PO-R", 1000)

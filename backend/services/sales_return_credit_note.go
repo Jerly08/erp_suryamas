@@ -725,19 +725,16 @@ func createSalesCreditNoteJournal(
 	})
 
 	if plan.ProducedCost.IsPositive() {
-		cogs, err := taxHelper.GetCOGSAccount(tx)
+		accounts, err := productionMapping(tx)
 		if err != nil {
 			return nil, err
 		}
-		fg, err := productionAccount(tx, productionFinished)
-		if err != nil {
-			return nil, err
-		}
-		if !originalJournalHasCOGSAndInventory(originalJournal, uint64(cogs.ID), fg) {
+		fg := uint64(accounts.Finished)
+		if !originalJournalHasCOGSAndInventory(originalJournal, uint64(accounts.COGS), fg) {
 			return nil, fmt.Errorf("jurnal produksi asal tidak cocok")
 		}
 		lines = append(lines, JournalLineRequest{AccountID: fg, DebitAmount: plan.ProducedCost, Description: "Retur hasil produksi " + saleReturn.CreditNoteNumber},
-			JournalLineRequest{AccountID: uint64(cogs.ID), CreditAmount: plan.ProducedCost, Description: "Pembalikan HPP " + saleReturn.CreditNoteNumber})
+			JournalLineRequest{AccountID: uint64(accounts.COGS), CreditAmount: plan.ProducedCost, Description: "Pembalikan HPP " + saleReturn.CreditNoteNumber})
 	}
 	if plan.InventoryCostAmount.GreaterThan(decimal.NewFromFloat(salesCreditNoteTolerance)) {
 		cogsAccount, err := taxHelper.GetCOGSAccount(tx)

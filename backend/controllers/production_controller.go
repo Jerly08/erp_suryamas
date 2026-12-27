@@ -38,8 +38,8 @@ sum(round((cost*fraction)::numeric,2)) cost FROM sold GROUP BY 1 ORDER BY 1`
 
 func (pc ProductionController) Enabled(c *gin.Context) {
 	var setting models.Settings
-	if err := pc.DB.Select("company_type").First(&setting).Error; err != nil || setting.CompanyType == models.CompanyTypeService {
-		c.AbortWithStatusJSON(403, gin.H{"error": "Manufaktur membutuhkan persediaan aktif"})
+	if err := pc.DB.Select("company_type").First(&setting).Error; err != nil || !services.ManufacturingEnabled(pc.DB, setting.CompanyType) {
+		c.AbortWithStatusJSON(403, gin.H{"error": "Modul produksi hanya tersedia untuk profil manufaktur atau perusahaan dengan riwayat produksi."})
 		return
 	}
 	c.Next()
@@ -64,6 +64,7 @@ func (pc ProductionController) List(c *gin.Context) {
 	role := strings.ToLower(c.GetString("role"))
 	finance := role == "admin" || models.IsFinanceManagerRole(role) || role == "director"
 	canPost := false
+	var chart services.ManufacturingChart
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").Error; err != nil {
 			return err
@@ -96,6 +97,11 @@ func (pc ProductionController) List(c *gin.Context) {
 				}
 			}
 		}
+		var err error
+		chart, err = services.ReadManufacturingChart(tx, false)
+		if err != nil {
+			return err
+		}
 		if finance {
 			return tx.Raw(productionProfit).Scan(&profit).Error
 		}
@@ -106,7 +112,7 @@ func (pc ProductionController) List(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Gagal memuat data produksi"})
 		return
 	}
-	c.JSON(200, gin.H{"data": gin.H{"products": products, "boms": boms, "orders": orders, "sales": sales, "profit": profit, "finance": finance, "edit": role != "director", "post": canPost}})
+	c.JSON(200, gin.H{"data": gin.H{"products": products, "boms": boms, "orders": orders, "sales": sales, "profit": profit, "finance": finance, "edit": role != "director", "post": canPost, "coa_ready": chart.Ready, "coa_issues": chart.Issues}})
 }
 
 func (pc ProductionController) Write(action string) gin.HandlerFunc {
@@ -157,4 +163,43 @@ func (pc ProductionController) Write(action string) gin.HandlerFunc {
 		}
 		c.JSON(200, gin.H{"data": gin.H{"id": id}})
 	}
+}
+
+// Settings permissions are enforced by the settings route group.
+func (pc ProductionController) Accounts(c *gin.Context) {
+	db := pc.DB.WithContext(c.Request.Context())
+	var setting models.Settings
+	if err := db.Select("company_type").First(&setting).Error; err != nil || setting.CompanyType != models.CompanyTypeManufacturing {
+		c.JSON(403, gin.H{"error": "COA_COMPANY"})
+		return
+	}
+	if c.Request.Method == "PUT" {
+		user, err := utils.GetUserIDFromContext(c)
+		if err != nil || user == 0 {
+			c.AbortWithStatus(401)
+			return
+		}
+		var request services.UpdateManufacturingChart
+		if err := c.ShouldBindJSON(&request); err != nil {
+			c.JSON(400, gin.H{"error": "COA_INVALID"})
+			return
+		}
+		if err := services.SaveManufacturingChart(db, user, request); err != nil {
+			code := err.Error()
+			switch code {
+			case "COA_STALE", "COA_INVALID", "COA_BALANCE", "COA_COMPANY":
+			default:
+				log.Printf("production accounts: %v", err)
+				code = "COA_FAILED"
+			}
+			c.JSON(409, gin.H{"error": code})
+			return
+		}
+	}
+	chart, err := services.ReadManufacturingChart(db, true)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "COA_FAILED"})
+		return
+	}
+	c.JSON(200, gin.H{"data": chart})
 }

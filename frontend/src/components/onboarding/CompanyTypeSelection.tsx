@@ -11,12 +11,10 @@ import {
     Badge,
     useToast,
     Container,
-    Flex,
 } from '@chakra-ui/react';
 import { FiBriefcase, FiShoppingBag, FiTool, FiCheck } from 'react-icons/fi';
-import { useTranslation } from '@/hooks/useTranslation';
-import axios from 'axios';
-import { API_BASE_URL, API_ENDPOINTS } from '@/config/api';
+import api from '@/services/api';
+import { API_ENDPOINTS } from '@/config/api';
 import { useAuth } from '@/contexts/AuthContext';
 
 interface CompanyTypeSelectionProps {
@@ -24,7 +22,6 @@ interface CompanyTypeSelectionProps {
 }
 
 const CompanyTypeSelection: React.FC<CompanyTypeSelectionProps> = ({ onSuccess }) => {
-    const { t } = useTranslation();
     const { token } = useAuth();
     const toast = useToast();
     const [selectedType, setSelectedType] = useState<string | null>(null);
@@ -55,7 +52,7 @@ const CompanyTypeSelection: React.FC<CompanyTypeSelectionProps> = ({ onSuccess }
             title: 'Perusahaan Manufaktur',
             icon: FiTool,
             description: 'Cocok untuk pabrik, produksi, dan pengolahan bahan baku.',
-            features: ['Bahan Baku & WIP', 'Overhead Pabrik', 'Harga Pokok Produksi'],
+            features: ['Bahan baku, proses & hasil produksi', 'Akrual tenaga kerja & overhead', 'HPP produk jadi'],
         },
     ];
 
@@ -68,10 +65,9 @@ const CompanyTypeSelection: React.FC<CompanyTypeSelectionProps> = ({ onSuccess }
 
         setIsSubmitting(true);
         try {
-            await axios.post(
-                `${API_BASE_URL}${API_ENDPOINTS.SETTINGS}/initialize-coa`,
+            await api.post(
+                `${API_ENDPOINTS.SETTINGS}/initialize-coa`,
                 { company_type: selectedType },
-                { headers: { Authorization: `Bearer ${token}` } }
             );
 
             toast({
@@ -83,10 +79,10 @@ const CompanyTypeSelection: React.FC<CompanyTypeSelectionProps> = ({ onSuccess }
             });
 
             onSuccess();
-        } catch (error: any) {
+        } catch (error) {
             toast({
                 title: 'Gagal',
-                description: error.response?.data?.error || 'Gagal menyimpan pengaturan.',
+                description: (error as {response?: {data?: {error?: string}}}).response?.data?.error || 'Gagal menyimpan pengaturan.',
                 status: 'error',
                 duration: 5000,
                 isClosable: true,

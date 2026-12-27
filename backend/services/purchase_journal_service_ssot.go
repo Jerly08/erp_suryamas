@@ -728,6 +728,9 @@ func (s *PurchaseJournalServiceSSOT) getInventoryAccount(db *gorm.DB) (*models.A
 		return acc, nil
 	}
 
+	if err == errProductionChart {
+		return nil, err
+	}
 	// 2. Try Standard Template Code (1103)
 	var account models.Account
 	if err := db.Where("code LIKE ? AND is_active = ?", "1103%", true).First(&account).Error; err == nil {

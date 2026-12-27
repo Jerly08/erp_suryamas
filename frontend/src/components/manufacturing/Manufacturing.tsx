@@ -36,6 +36,8 @@ import {
 import SimpleLayout from "@/components/layout/SimpleLayout";
 import { useTranslation } from "@/hooks/useTranslation";
 import api from "@/services/api";
+import { useAuth } from "@/contexts/AuthContext";
+import { useModulePermissions } from "@/hooks/usePermissions";
 
 type Product = {
   id: number;
@@ -98,6 +100,8 @@ type Order = {
   }[];
 };
 type Overview = {
+  coa_ready: boolean;
+  coa_issues: Record<string,string>;
   products: Product[];
   boms: Bom[];
   orders: Order[];
@@ -187,7 +191,14 @@ function Field({
 }
 export default function Manufacturing() {
   const { language } = useTranslation();
+  const { user } = useAuth();
+  const { canView } = useModulePermissions("settings");
   const t = (id: string, en: string) => (language === "id" ? id : en);
+  const accountLabels: Record<string,string> = {
+    raw: t("Bahan baku","Raw materials"), wip: t("Barang dalam proses","Work in progress"),
+    finished: t("Hasil produksi","Finished goods"), labor: t("Akrual tenaga kerja","Accrued labor"),
+    overhead: t("Akrual overhead","Accrued overhead"), cogs: t("HPP produk jadi","Cost of goods sold")
+  };
   const money = (n: number | string) =>
     new Intl.NumberFormat(language === "id" ? "id-ID" : "en-US", {
       style: "currency",
@@ -293,6 +304,11 @@ export default function Manufacturing() {
   function fail(e: unknown) {
     const msg = (e as { response?: { data?: { error?: string } } })?.response
       ?.data?.error;
+    if (msg === "COA_PRODUCTION_INCOMPLETE") {
+      setError(t("Akun produksi berubah. Periksa pemetaan sebelum melanjutkan.","Production accounts changed. Check the mapping before continuing."));
+      void load().catch(() => undefined);
+      return;
+    }
     if(msg==="hasil sudah keluar atau dicadangkan"){setError(t("Hasil produksi sudah keluar atau dicadangkan. Periksa mutasi stok sebelum membalik.","Output has been issued or reserved. Review inventory movements before reversing."));return;}
     if (msg?.startsWith("CLOSED_PERIOD:")) {
       const day = msg.slice("CLOSED_PERIOD:".length);
@@ -458,7 +474,7 @@ export default function Manufacturing() {
       <Button
         colorScheme={action === "cancel" ? "red" : "blue"}
         variant={journal || action === "reserve" ? "solid" : "outline"}
-        isDisabled={busy || !date || disabled}
+        isDisabled={busy || !date || disabled || ((journal || action === "reserve") && !data?.coa_ready)}
         onClick={() => {
           const submit = () =>
             void save("/orders/" + o.id + "/" + action, {
@@ -534,6 +550,11 @@ export default function Manufacturing() {
               )}
             </Text>
           </Box>
+          {canView && user?.company_type === "MANUFACTURING" && (
+            <Button as="a" href="/settings/manufacturing-accounts" variant="outline" colorScheme={data?.coa_ready ? "green" : "orange"}>
+              {t("COA Manufaktur", "Manufacturing accounts")}
+            </Button>
+          )}
           <Button as="a" href="/products" variant="outline">
             {product}
           </Button>
@@ -553,6 +574,16 @@ export default function Manufacturing() {
         {!data && busy && <Spinner />}
         {data && (
           <>
+            {!data.coa_ready && (
+              <Alert status="warning" rounded="lg">
+                <AlertIcon />
+                <Box>
+                  <Text fontWeight="semibold">{t("Akun produksi perlu diperiksa", "Production accounts need attention")}</Text>
+                  <Text>{Object.keys(data.coa_issues || {}).map(k => accountLabels[k] || k).join(", ")}</Text>
+                  <Text fontSize="sm">{t("Lengkapi COA Manufaktur atau hubungi admin sebelum membuat perintah dan membukukan produksi.", "Complete the manufacturing accounts or contact your admin before creating orders and posting production.")}</Text>
+                </Box>
+              </Alert>
+            )}
             {summary([
               [
                 t("Produksi berjalan", "In progress"),
@@ -697,7 +728,7 @@ export default function Manufacturing() {
                   {data.edit && (
                     <Button
                       colorScheme="blue"
-                      isDisabled={busy || creating}
+                      isDisabled={busy || creating || !data.coa_ready}
                       aria-expanded={creating}
                       onClick={(e) => {
                         triggerRef.current = e.currentTarget;
@@ -913,7 +944,7 @@ export default function Manufacturing() {
                         <Button
                           alignSelf="start"
                           colorScheme="blue"
-                          isDisabled={busy || !bom || !valid}
+                          isDisabled={busy || !bom || !valid || !data.coa_ready}
                           onClick={() => {
                             key.current ||= crypto.randomUUID();
                             void save("/orders", {

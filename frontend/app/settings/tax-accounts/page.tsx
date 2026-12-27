@@ -186,7 +186,7 @@ interface AccountSuggestions {
 
 const TaxAccountSettingsPage: React.FC = () => {
   const { user } = useAuth();
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const toast = useToast();
 
   const [settings, setSettings] = useState<TaxAccountSettings | null>(null);
@@ -1052,14 +1052,23 @@ const TaxAccountSettingsPage: React.FC = () => {
             </Card>
 
             {/* Inventory & COGS Accounts - Hidden for SERVICE companies */}
-            {companyType !== 'SERVICE' && (
+            {companyType === 'MANUFACTURING' ? (
+              <Card bg={cardBg} border="1px" borderColor={cardBorderColor}>
+                <CardBody>
+                  <Text mb={3}>{language === 'id' ? 'Persediaan bahan baku dan HPP dikelola bersama akun produksi.' : 'Inventory and cost of goods sold are configured with production accounts.'}</Text>
+                  <Button as="a" href="/settings/manufacturing-accounts" variant="outline" colorScheme="blue">
+                    {language === 'id' ? 'COA Manufaktur' : 'Manufacturing accounts'}
+                  </Button>
+                </CardBody>
+              </Card>
+            ) : companyType !== 'SERVICE' && (
               <Card bg={cardBg} border="1px" borderColor={cardBorderColor} boxShadow="md">
                 <CardHeader>
                   <HStack spacing={3} justify="space-between">
                     <HStack spacing={3}>
                       <Icon as={FiPackage} boxSize={5} color={blueColor} />
                       <Heading size="md">{t('settings.taxAccounts.inventoryAccounts')}</Heading>
-                      {(companyType === 'TRADING' || companyType === 'MANUFACTURING') ? (
+                      {(companyType === 'TRADING') ? (
                         <Badge colorScheme="red" size="sm">{t('settings.taxAccounts.status.required')}</Badge>
                       ) : (
                         <Badge colorScheme="blue" size="sm">{t('settings.taxAccounts.status.configurable')}</Badge>
@@ -1081,7 +1090,7 @@ const TaxAccountSettingsPage: React.FC = () => {
                   </HStack>
                 </CardHeader>
                 <CardBody>
-                  {(companyType === 'TRADING' || companyType === 'MANUFACTURING') && (
+                  {(companyType === 'TRADING') && (
                     <Alert status="warning" mb={4} variant="left-accent" borderRadius="md">
                       <AlertIcon />
                       <AlertDescription fontSize="xs">
@@ -1093,7 +1102,7 @@ const TaxAccountSettingsPage: React.FC = () => {
                     {renderAccountSelect(
                       'inventory',
                       t('settings.taxAccounts.inventory.label'),
-                      companyType === 'TRADING' || companyType === 'MANUFACTURING',
+                      companyType === 'TRADING',
                       ['ASSET'],
                       ['CURRENT_ASSET'],
                       t('settings.taxAccounts.inventory.desc'),
@@ -1104,7 +1113,7 @@ const TaxAccountSettingsPage: React.FC = () => {
                     {renderAccountSelect(
                       'cogs',
                       t('settings.taxAccounts.cogs.label'),
-                      companyType === 'TRADING' || companyType === 'MANUFACTURING',
+                      companyType === 'TRADING',
                       ['EXPENSE'],
                       ['COST_OF_GOODS_SOLD', 'OPERATING_EXPENSE'],
                       t('settings.taxAccounts.cogs.desc'),

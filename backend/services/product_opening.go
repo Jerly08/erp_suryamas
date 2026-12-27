@@ -27,7 +27,7 @@ func CreateProductWithOpening(db *gorm.DB, p *models.Product, actor uint) error 
 			return fmt.Errorf("isi harga pokok untuk stok awal atau buat produk dengan stok nol")
 		}
 		inv, err := (&TaxAccountHelper{db: tx}).GetInventoryAccount(tx)
-		if err != nil || !accountMatchesRole(inv, []string{models.AccountTypeAsset}) || inv.Code == productionWIP || inv.Code == productionFinished {
+		if err != nil || !accountMatchesRole(inv, []string{models.AccountTypeAsset}) {
 			return fmt.Errorf("akun persediaan bahan atau barang dagang tidak valid")
 		}
 		var equity models.Account

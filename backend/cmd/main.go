@@ -127,6 +127,9 @@ func main() {
 
 	// Seed database with initial data
 	database.SeedData(db)
+	if err := services.EnsureManufacturingAccounts(db, 0); err != nil {
+		log.Printf("Manufacturing account setup: %v", err)
+	}
 
 	// Ensure backorder clearing liability account exists for estimated sales HPP.
 	database.EnsureSalesBackorderClearingAccount(db)

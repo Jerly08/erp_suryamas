@@ -2,6 +2,7 @@ package services
 
 import (
 	"app-sistem-akuntansi/models"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -554,7 +555,7 @@ func (s *SalesJournalServiceSSOT) CreateSalesJournal(sale *models.Sale, tx *gorm
 				var cogsErr error
 				var invErr error
 				if accountErr != nil {
-					if producedCOGS.IsPositive() {
+					if producedCOGS.IsPositive() || errors.Is(accountErr, errProductionChart) {
 						return accountErr
 					}
 					cogsErr = accountErr
@@ -574,11 +575,11 @@ func (s *SalesJournalServiceSSOT) CreateSalesJournal(sale *models.Sale, tx *gorm
 					})
 
 					if producedCOGS.IsPositive() {
-						accountID, err := productionAccount(dbToUse, productionFinished)
+						accounts, err := productionMapping(dbToUse)
 						if err != nil {
 							return err
 						}
-						lines = append(lines, SalesJournalLineRequest{AccountID: accountID, CreditAmount: producedCOGS, Description: "Persediaan hasil produksi - " + sale.InvoiceNumber})
+						lines = append(lines, SalesJournalLineRequest{AccountID: uint64(accounts.Finished), CreditAmount: producedCOGS, Description: "Persediaan hasil produksi - " + sale.InvoiceNumber})
 					}
 					if !inventoryCOGS.IsZero() {
 						lines = append(lines, SalesJournalLineRequest{

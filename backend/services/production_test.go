@@ -44,10 +44,13 @@ func TestProductionLedger(t *testing.T) {
 		t.Fatal("wrong test db")
 	}
 	must(tx.Exec(`INSERT INTO users(id,username,email,password) VALUES (901,'testmo','mo@example.test','disabled');
- INSERT INTO accounts(code,name,type,is_header,is_active) VALUES('1103','Inventory','ASSET',true,true),('1103-001','Raw','ASSET',false,true),('2100','Current','LIABILITY',true,true);
+ INSERT INTO settings(company_name) VALUES ('QA');
+
  INSERT INTO products(id,name,code,unit,stock,cost_price,is_active,is_service,is_assembly) VALUES (901,'Material','MAT','g',2500,10,true,false,false),(902,'Assembly','FIN','pcs',0,0,true,false,true);
  INSERT INTO boms(id,name,code,target_product_id,target_quantity,total_cost) VALUES(901,'Assembly','BOM901',902,2,12500);
  INSERT INTO bom_items(bom_id,component_product_id,requirement_quantity,base_unit,unit_price) VALUES(901,901,1250,'g',10)`).Error)
+	must(NewSettingsService(tx).InitializeCOA("MANUFACTURING", 901))
+	defer ClearSettingsCache()
 	must(ProductionClassify(tx, 902, "FINISHED"))
 	r := models.ProductionRequest{BomID: 901, Quantity: 2, Date: time.Now().UTC().Format("2006-01-02"), RequestKey: uuid.NewString()}
 	id, err := CreateProduction(tx, r, 901)
@@ -124,9 +127,7 @@ func TestProductionLedger(t *testing.T) {
 	must(tx.RollbackTo("before_undo").Error)
 	must(tx.First(&p, 902).Error)
 	// Verify invoice COGS and credit note restoration against the original ledger.
-	must(tx.Exec(`INSERT INTO accounts(code,name,type,is_header,is_active) VALUES('1102-001','Piutang Usaha','ASSET',false,true),('4101-001','Sales','REVENUE',false,true),('5101','HPP','EXPENSE',false,true),('2103-009','Clearing','LIABILITY',false,true);
- INSERT INTO settings(company_name,company_type) VALUES ('QA','TRADING');
- INSERT INTO contacts(id,code,name,type) VALUES(901,'C901','Test','CUSTOMER');
+	must(tx.Exec(` INSERT INTO contacts(id,code,name,type) VALUES(901,'C901','Test','CUSTOMER');
  INSERT INTO sales(id,customer_id,user_id,code,type,status,date,due_date,payment_method_type,invoice_number,subtotal,total_amount,outstanding_amount,net_before_tax) VALUES(901,901,901,'QA901','INVOICE','INVOICED',current_date,current_date,'CREDIT','INV901',20000,20000,20000,20000);
  INSERT INTO sale_items(id,sale_id,product_id,product_name,quantity,unit_price,line_total,final_amount,estimated_unit_cost,actual_cogs_amount,available_quantity,fulfilled_quantity) VALUES(901,901,902,'Assembly',1,20000,20000,20000,13100,13100,1,1)`).Error)
 	var sale models.Sale

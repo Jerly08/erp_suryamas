@@ -2087,6 +2087,11 @@ const SettingsPage: React.FC = () => {
                       </HStack>
                     </Box>
 
+                    {settings?.company_type === "MANUFACTURING" && (
+                      <Button as="a" href="/settings/manufacturing-accounts" colorScheme="blue" variant="outline">
+                        {localText("COA Manufaktur","Manufacturing accounts")}
+                      </Button>
+                    )}
                     {/* Company-type-specific recommendation */}
                     {settings?.company_type === "SERVICE" && (
                       <Alert

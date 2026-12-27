@@ -20,6 +20,7 @@ export interface User {
   active: boolean;
   is_active?: boolean;
   company_type?: string;
+  manufacturing_enabled?: boolean;
 }
 
 // Define auth context type
@@ -99,7 +100,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               );
 
               if (validatedUser) {
-                setUser(validatedUser);
+                setUser({...validatedUser, manufacturing_enabled: validateData.manufacturing_enabled});
                 setToken(COOKIE_SESSION_TOKEN);
                 setRefreshToken(null);
               }
@@ -174,7 +175,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       setToken(COOKIE_SESSION_TOKEN);
       setRefreshToken(null);
-      setUser(userData);
+      setUser(userData ? {...userData, manufacturing_enabled: data.manufacturing_enabled} : null);
 
       if (typeof window !== 'undefined') {
         clearStoredAuthData();
@@ -231,7 +232,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setToken(COOKIE_SESSION_TOKEN);
       setRefreshToken(null);
       const userData = normalizeAuthUser(data.user);
-      setUser(userData);
+      setUser(userData ? {...userData, manufacturing_enabled: data.manufacturing_enabled} : null);
 
       if (typeof window !== 'undefined') {
         clearStoredAuthData();
@@ -287,21 +288,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Check if user is authenticated
   const checkAuth = async (): Promise<boolean> => {
     try {
-      const response = await fetch(`${API_BASE_URL}${API_ENDPOINTS.REFRESH}`, {
-        method: 'POST',
+      const response = await fetch(`${API_BASE_URL}${API_ENDPOINTS.VALIDATE_TOKEN}`, {
         credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({}),
       });
 
       if (response.ok) {
         const data = await response.json();
-        const userData = normalizeAuthUser(data.user, data.company_type);
+        const userData = normalizeAuthUser(data.user || data.data, data.company_type);
         setToken(COOKIE_SESSION_TOKEN);
         setRefreshToken(null);
-        setUser(userData);
+        setUser(userData ? {...userData, manufacturing_enabled: data.manufacturing_enabled} : null);
         clearStoredAuthData();
         return true;
       }

@@ -307,7 +307,10 @@ export default function Sidebar({
     ...group,
     items: group.items.filter((item) => {
       if (!user) return false;
-      if (item.href === "/manufacturing" && !item.roles.some(role => normalizeRole(role) === userRoleNormalized)) return false;
+      if (item.href === "/manufacturing" && (
+        (companyType !== "MANUFACTURING" && !user.manufacturing_enabled) ||
+        !item.roles.some(role => normalizeRole(role) === userRoleNormalized)
+      )) return false;
 
       if (item.module && item.permission) {
         return canView(item.module) && canMenu(item.module);

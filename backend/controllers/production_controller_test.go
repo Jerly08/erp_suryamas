@@ -83,6 +83,12 @@ func TestManufacturingOverviewAndBOM(t *testing.T) {
 	order := ProductionController{DB: tx}
 	so := uint(801)
 	req := models.ProductionRequest{BomID: b.ID, SaleID: &so, Quantity: 2, Date: time.Now().UTC().Format("2006-01-02"), RequestKey: uuid.NewString()}
+	if post(order.Write("create"), req, "") != 409 {
+		t.Fatal("order accepted without accounts")
+	}
+	must(tx.Exec("INSERT INTO settings(company_name) VALUES ('QA')").Error)
+	must(services.NewSettingsService(tx).InitializeCOA(models.CompanyTypeManufacturing, 801))
+	defer services.ClearSettingsCache()
 	if post(order.Write("create"), req, "") != 200 {
 		t.Fatal("create order")
 	}

@@ -48,6 +48,9 @@ func checkProductionSale(tx *gorm.DB, saleID, productID uint, qty int) error {
 }
 
 func CreateProduction(tx *gorm.DB, r models.ProductionRequest, user uint) (uint, error) {
+	if err := validateProductionAccounts(tx); err != nil {
+		return 0, err
+	}
 	date, err := productionDate(tx, r.Date)
 	if err != nil {
 		return 0, err
@@ -128,6 +131,11 @@ func productionProducts(tx *gorm.DB, o *models.ProductionOrder) (map[uint]*model
 // Call inside one transaction. The lock and client version prevent stale or
 // repeated submissions from moving stock twice.
 func ProcessProduction(tx *gorm.DB, id uint, action string, r models.ProductionRequest, user uint) error {
+	if action == "reserve" || action == "issue" || action == "receive" {
+		if err := validateProductionAccounts(tx); err != nil {
+			return err
+		}
+	}
 	var o models.ProductionOrder
 	if id == 0 || user == 0 {
 		return fmt.Errorf("invalid production request")

@@ -22,6 +22,7 @@ func newPurchaseJournalSSOTTestDB(t *testing.T) *gorm.DB {
 	if err := db.AutoMigrate(
 		&models.User{},
 		&models.Settings{},
+		&models.TaxAccountSettings{},
 		&models.PaymentAllocation{},
 		&models.Account{},
 		&models.CashBank{},

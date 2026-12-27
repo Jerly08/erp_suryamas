@@ -4,6 +4,7 @@ import (
 	"app-sistem-akuntansi/config"
 	"app-sistem-akuntansi/middleware"
 	"app-sistem-akuntansi/models"
+	"app-sistem-akuntansi/services"
 	"log"
 	"net/http"
 	"strings"
@@ -229,14 +230,15 @@ func (ac *AuthController) Login(c *gin.Context) {
 
 	// Return response in format expected by frontend
 	c.JSON(http.StatusOK, gin.H{
-		"success":       true,
-		"access_token":  tokens.AccessToken,
-		"token":         tokens.AccessToken, // Compatibility field
-		"refresh_token": tokens.RefreshToken,
-		"refreshToken":  tokens.RefreshToken, // Compatibility field
-		"user":          tokens.User,
-		"company_type":  settings.CompanyType,
-		"message":       "Login successful",
+		"success":               true,
+		"access_token":          tokens.AccessToken,
+		"token":                 tokens.AccessToken, // Compatibility field
+		"refresh_token":         tokens.RefreshToken,
+		"refreshToken":          tokens.RefreshToken, // Compatibility field
+		"user":                  tokens.User,
+		"company_type":          settings.CompanyType,
+		"manufacturing_enabled": ac.manufacturingEnabled(settings.CompanyType),
+		"message":               "Login successful",
 	})
 }
 
@@ -296,14 +298,15 @@ func (ac *AuthController) RefreshToken(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"success":       true,
-		"access_token":  tokens.AccessToken,
-		"token":         tokens.AccessToken, // Compatibility field
-		"refresh_token": tokens.RefreshToken,
-		"refreshToken":  tokens.RefreshToken, // Compatibility field
-		"user":          tokens.User,
-		"company_type":  settings.CompanyType,
-		"message":       "Token refreshed successfully",
+		"success":               true,
+		"access_token":          tokens.AccessToken,
+		"token":                 tokens.AccessToken, // Compatibility field
+		"refresh_token":         tokens.RefreshToken,
+		"refreshToken":          tokens.RefreshToken, // Compatibility field
+		"user":                  tokens.User,
+		"company_type":          settings.CompanyType,
+		"manufacturing_enabled": ac.manufacturingEnabled(settings.CompanyType),
+		"message":               "Token refreshed successfully",
 	})
 }
 
@@ -400,9 +403,10 @@ func (ac *AuthController) ValidateToken(c *gin.Context) {
 
 	// Token is valid
 	c.JSON(http.StatusOK, gin.H{
-		"message":      "Token is valid",
-		"valid":        true,
-		"company_type": settings.CompanyType,
+		"message":               "Token is valid",
+		"valid":                 true,
+		"company_type":          settings.CompanyType,
+		"manufacturing_enabled": ac.manufacturingEnabled(settings.CompanyType),
 		"user": gin.H{
 			"id":       user.ID,
 			"username": user.Username,
@@ -471,4 +475,9 @@ func (ac *AuthController) GetSessionInfo(c *gin.Context) {
 		},
 		"timestamp": time.Now(),
 	})
+}
+
+// Preserve the menu for pre-existing trading companies with production history.
+func (ac *AuthController) manufacturingEnabled(kind string) bool {
+	return services.ManufacturingEnabled(ac.DB, kind)
 }

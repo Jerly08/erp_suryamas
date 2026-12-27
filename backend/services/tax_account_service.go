@@ -15,11 +15,9 @@ import (
 
 // TaxAccountService handles tax account settings management
 type TaxAccountService struct {
-	db          *gorm.DB
-	cache       *models.TaxAccountSettings
-	taxConfig   *models.TaxConfig
-	cacheMux    sync.RWMutex
-	cacheLoaded bool
+	db        *gorm.DB
+	taxConfig *models.TaxConfig
+	cacheMux  sync.RWMutex
 }
 
 type taxAccountRole struct {
@@ -46,7 +44,7 @@ func NewTaxAccountService(db *gorm.DB) *TaxAccountService {
 	return service
 }
 
-// loadSettings loads the current tax account settings into cache
+// Initialize or repair required accounts without caching production mappings.
 func (s *TaxAccountService) loadSettings() error {
 	s.cacheMux.Lock()
 	defer s.cacheMux.Unlock()
@@ -83,8 +81,6 @@ func (s *TaxAccountService) loadSettings() error {
 		}
 	}
 
-	s.cache = settings
-	s.cacheLoaded = true
 	return nil
 }
 
@@ -455,22 +451,16 @@ func (s *TaxAccountService) findDefaultAccountID(codes []string, allowedTypes []
 	return account.ID, nil
 }
 
-// GetSettings returns the current tax account settings
+// Other service instances can update the production mapping in the same process.
 func (s *TaxAccountService) GetSettings() (*models.TaxAccountSettings, error) {
-	s.cacheMux.RLock()
-	defer s.cacheMux.RUnlock()
-
-	if !s.cacheLoaded || s.cache == nil {
-		// Reload if cache is empty
-		s.cacheMux.RUnlock()
-		if err := s.loadSettings(); err != nil {
-			s.cacheMux.RLock()
-			return nil, err
+	settings, err := s.loadActiveSettings()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if e := s.loadSettings(); e != nil {
+			return nil, e
 		}
-		s.cacheMux.RLock()
+		return s.loadActiveSettings()
 	}
-
-	return s.cache, nil
+	return settings, err
 }
 
 // CreateSettings creates new tax account settings
@@ -513,15 +503,16 @@ func (s *TaxAccountService) CreateSettings(req *models.TaxAccountSettingsCreateR
 		return nil, err
 	}
 
-	// Deactivate existing active settings only after the replacement is proven valid.
-	if err := s.db.Model(&models.TaxAccountSettings{}).
-		Where("is_active = ?", true).
-		Update("is_active", false).Error; err != nil {
-		return nil, fmt.Errorf("failed to deactivate existing settings: %v", err)
-	}
-
-	if err := s.db.Create(settings).Error; err != nil {
-		return nil, fmt.Errorf("failed to create tax account settings: %v", err)
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := (&TaxAccountService{db: tx}).preserveProductionChart(settings); err != nil {
+			return err
+		}
+		if err := tx.Model(&models.TaxAccountSettings{}).Where("is_active = ?", true).Update("is_active", false).Error; err != nil {
+			return err
+		}
+		return tx.Create(settings).Error
+	}); err != nil {
+		return nil, err
 	}
 
 	// Reload cache
@@ -632,8 +623,21 @@ func (s *TaxAccountService) UpdateSettings(id uint, req *models.TaxAccountSettin
 		return nil, err
 	}
 
-	if err := s.db.Save(&settings).Error; err != nil {
-		return nil, fmt.Errorf("failed to update tax account settings: %v", err)
+	// Never let an older inactive tax configuration supersede the active chart.
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		current, err := activeChart(tx, "UPDATE")
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if hasProductionFields(current) && (settings.IsActive || current.ID == id) {
+			if current.ID != id || !settings.IsActive || mappedIDs(&current) != mappedIDs(&settings) {
+				return errors.New("ubah pemetaan melalui COA Manufaktur")
+			}
+			tx = tx.Omit("InventoryAccountID", "COGSAccountID", "WIPAccountID", "FinishedAccountID", "LaborAccrualAccountID", "OverheadAccrualAccountID")
+		}
+		return tx.Save(&settings).Error
+	}); err != nil {
+		return nil, fmt.Errorf("failed to update tax account settings: %w", err)
 	}
 
 	// Reload cache
@@ -856,22 +860,20 @@ func (s *TaxAccountService) GetAllSettings() ([]models.TaxAccountSettings, error
 
 // ActivateSettings activates specific tax account settings by ID
 func (s *TaxAccountService) ActivateSettings(id uint, userID uint) error {
-	// Deactivate all other settings
-	if err := s.db.Model(&models.TaxAccountSettings{}).
-		Where("id != ?", id).
-		Update("is_active", false).Error; err != nil {
-		return fmt.Errorf("failed to deactivate other settings: %v", err)
-	}
-
-	// Activate the specified settings
-	if err := s.db.Model(&models.TaxAccountSettings{}).
-		Where("id = ?", id).
-		Updates(map[string]interface{}{
-			"is_active":  true,
-			"updated_by": userID,
-			"updated_at": time.Now(),
-		}).Error; err != nil {
-		return fmt.Errorf("failed to activate settings: %v", err)
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		var replacement models.TaxAccountSettings
+		if err := tx.First(&replacement, id).Error; err != nil {
+			return err
+		}
+		if err := (&TaxAccountService{db: tx}).preserveProductionChart(&replacement); err != nil {
+			return err
+		}
+		if err := tx.Model(&models.TaxAccountSettings{}).Where("id != ? AND is_active", id).Update("is_active", false).Error; err != nil {
+			return err
+		}
+		return tx.Model(&replacement).Updates(map[string]any{"is_active": true, "updated_by": userID, "updated_at": time.Now()}).Error
+	}); err != nil {
+		return err
 	}
 
 	// Reload cache

@@ -257,3 +257,30 @@ func setupDatabaseTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(&models.Settings{}, &models.Account{}, &models.MigrationRecord{}))
 	return db
 }
+
+func TestCompanyChartsAreDistinct(t *testing.T) {
+	for _, kind := range []string{"SERVICE", "TRADING", "MANUFACTURING"} {
+		chart := map[string]models.Account{}
+		for _, a := range GetStandardCOA(kind) {
+			require.NotContains(t, chart, a.Code)
+			chart[a.Code] = a
+		}
+		for _, code := range []string{"1103-102", "1103-103", "2181", "2182"} {
+			a, exists := chart[code]
+			require.Equal(t, kind == "MANUFACTURING", exists, code)
+			if exists {
+				require.True(t, a.IsActive && !a.IsHeader && a.IsSystemCritical)
+			}
+		}
+		require.NotContains(t, chart, "1103-002")
+		require.NotContains(t, chart, "1103-003")
+		if kind == "SERVICE" {
+			require.NotContains(t, chart, "1103-001")
+			require.True(t, chart["5101"].IsHeader)
+		} else {
+			require.Equal(t, models.CategoryCostOfGoodsSold, chart["5101"].Category)
+			require.NotEmpty(t, chart["1103-001"].Name)
+		}
+	}
+	require.Empty(t, GetStandardCOA("UNKNOWN"))
+}

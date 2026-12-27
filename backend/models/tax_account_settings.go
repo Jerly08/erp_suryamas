@@ -38,6 +38,11 @@ type TaxAccountSettings struct {
 	InventoryAccountID *uint `json:"inventory_account_id" gorm:"index"` // Persediaan
 	COGSAccountID      *uint `json:"cogs_account_id" gorm:"index"`      // Harga Pokok Penjualan
 
+	WIPAccountID             *uint `json:"wip_account_id" gorm:"column:wip_account_id"`
+	FinishedAccountID        *uint `json:"finished_account_id"`
+	LaborAccrualAccountID    *uint `json:"labor_accrual_account_id"`
+	OverheadAccrualAccountID *uint `json:"overhead_accrual_account_id"`
+
 	// Configuration flags
 	IsActive            bool `json:"is_active" gorm:"default:true"`
 	ApplyToAllCompanies bool `json:"apply_to_all_companies" gorm:"default:true"`

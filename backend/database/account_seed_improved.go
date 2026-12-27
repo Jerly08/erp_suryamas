@@ -89,6 +89,25 @@ func seedAccountsWithOptions(db *gorm.DB, opts AccountSeedOptions) error {
 
 		// Get standard accounts based on company type
 		accounts := GetStandardCOA(settings.CompanyType)
+		// Older trading installations could open orders before the first
+		// issue created the production accounts. Preserve those orders only.
+		if settings.CompanyType == models.CompanyTypeTrading && !opts.CleanupObsoleteTemplateAccounts && tx.Migrator().HasTable(&models.ProductionOrder{}) {
+			var order []uint
+			if err := tx.Model(&models.ProductionOrder{}).Limit(1).Pluck("id", &order).Error; err != nil {
+				return err
+			}
+			if len(order) > 0 {
+				for _, a := range getManufacturingAccounts() {
+					switch a.Code {
+					case "1103-102", "1103-103", "2181", "2182":
+						accounts = append(accounts, a)
+					}
+				}
+			}
+		}
+		if len(accounts) == 0 {
+			return fmt.Errorf("unknown company type %q", settings.CompanyType)
+		}
 
 		// Verify no duplicates in seed data itself
 		if err := verifyNoDuplicatesInSeed(accounts); err != nil {
@@ -220,15 +239,16 @@ func upsertAccount(tx *gorm.DB, account models.Account, opts AccountSeedOptions)
 	if err == gorm.ErrRecordNotFound {
 		// Account doesn't exist, create it
 		newAccount := models.Account{
-			Code:        account.Code,
-			Name:        normalizedName,
-			Type:        account.Type,
-			Category:    account.Category,
-			Level:       account.Level,
-			IsHeader:    account.IsHeader,
-			IsActive:    account.IsActive,
-			Balance:     account.Balance,
-			Description: account.Description,
+			Code:             account.Code,
+			Name:             normalizedName,
+			Type:             account.Type,
+			Category:         account.Category,
+			Level:            account.Level,
+			IsHeader:         account.IsHeader,
+			IsSystemCritical: account.IsSystemCritical,
+			IsActive:         account.IsActive,
+			Balance:          account.Balance,
+			Description:      account.Description,
 		}
 
 		if err := tx.Create(&newAccount).Error; err != nil {

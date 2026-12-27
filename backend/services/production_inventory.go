@@ -10,54 +10,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Purchased components keep the original configured inventory account.
-// Only the first actual posting creates the additional detail accounts.
-const (
-	productionWIP      = "1103-102"
-	productionFinished = "1103-103"
-	productionLabor    = "2181"
-	productionOverhead = "2182"
-)
-
-var productionAccounts = map[string]struct{ name, parent, kind, category string }{
-	productionWIP:      {"PERSEDIAAN BARANG DALAM PROSES", "1103", "ASSET", "CURRENT_ASSET"},
-	productionFinished: {"PERSEDIAAN HASIL PRODUKSI", "1103", "ASSET", "CURRENT_ASSET"},
-	productionLabor:    {"AKRUAL TENAGA KERJA PRODUKSI", "2100", "LIABILITY", "CURRENT_LIABILITY"},
-	productionOverhead: {"AKRUAL OVERHEAD PRODUKSI", "2100", "LIABILITY", "CURRENT_LIABILITY"},
-}
-
-func productionAccount(tx *gorm.DB, code string) (uint64, error) {
-	spec, ok := productionAccounts[code]
-	if !ok {
-		return 0, fmt.Errorf("invalid production account")
-	}
-	var a models.Account
-	result := tx.Where("code = ?", code).Limit(1).Find(&a)
-	if result.Error != nil {
-		return 0, result.Error
-	}
-	if result.RowsAffected == 0 {
-		var parent models.Account
-		if err := tx.Where("code=? AND type=? AND is_active AND is_header", spec.parent, spec.kind).First(&parent).Error; err != nil {
-			return 0, fmt.Errorf("missing parent account %s: %w", spec.parent, err)
-		}
-		a = models.Account{Code: code, Name: spec.name, ParentID: &parent.ID, Level: parent.Level + 1, Type: spec.kind, Category: spec.category, IsActive: true, IsSystemCritical: true}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&a).Error; err != nil {
-			return 0, err
-		}
-		if a.ID == 0 {
-			a = models.Account{}
-			if err := tx.Where("code=?", code).First(&a).Error; err != nil {
-				return 0, err
-			}
-		}
-	}
-	if a.Name != spec.name || a.Type != spec.kind || a.IsHeader || !a.IsActive {
-		return 0, fmt.Errorf("konflik akun produksi %s", code)
-	}
-	return uint64(a.ID), nil
-}
-
 func ProductionClassify(tx *gorm.DB, id uint, kind string) error {
 	switch kind {
 	case "RAW", "COMPONENT", "PACKAGING", "CONSUMABLE", "TRADING", "SEMI", "FINISHED":
@@ -154,41 +106,25 @@ func productionJournal(tx *gorm.DB, e *models.ProductionEvent, raw, semi decimal
 	appendLine := func(id uint64, debit, credit decimal.Decimal) {
 		lines = append(lines, JournalLineRequest{AccountID: id, DebitAmount: debit, CreditAmount: credit, Description: ref + " " + e.Action})
 	}
-	wip, err := productionAccount(tx, productionWIP)
+	accounts, err := productionMapping(tx)
 	if err != nil {
 		return err
 	}
+	wip := uint64(accounts.WIP)
 	if e.Action == "receive" {
-		fg, err := productionAccount(tx, productionFinished)
-		if err != nil {
-			return err
-		}
-		appendLine(fg, e.Amount, decimal.Zero)
+		appendLine(uint64(accounts.Finished), e.Amount, decimal.Zero)
 		appendLine(wip, decimal.Zero, e.Amount)
 	} else {
 		appendLine(wip, e.Amount, decimal.Zero)
-		if raw.IsPositive() {
-			inv, err := NewTaxAccountHelper(tx).GetInventoryAccount(tx)
-			if err != nil {
-				return err
-			}
-			if inv.Type != "ASSET" || inv.Code == productionWIP || inv.Code == productionFinished {
-				return fmt.Errorf("invalid source inventory mapping")
-			}
-			appendLine(uint64(inv.ID), decimal.Zero, raw)
-		}
 		for _, v := range []struct {
-			code   string
+			id     uint
 			amount decimal.Decimal
-		}{{productionFinished, semi}, {productionLabor, e.Labor}, {productionOverhead, e.Overhead}} {
-			if !v.amount.IsPositive() {
-				continue
+		}{
+			{accounts.Raw, raw}, {accounts.Finished, semi}, {accounts.Labor, e.Labor}, {accounts.Overhead, e.Overhead},
+		} {
+			if v.amount.IsPositive() {
+				appendLine(uint64(v.id), decimal.Zero, v.amount)
 			}
-			id, err := productionAccount(tx, v.code)
-			if err != nil {
-				return err
-			}
-			appendLine(id, decimal.Zero, v.amount)
 		}
 	}
 	journal, err := NewUnifiedJournalService(tx).CreateJournalEntryWithTx(tx, &JournalEntryRequest{EntryDate: e.Date, Reference: ref, Description: ref + " " + e.Action, Notes: e.Note,

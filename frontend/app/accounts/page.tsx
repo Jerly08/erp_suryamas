@@ -64,12 +64,11 @@ import AdminDeleteDialog from '@/components/accounts/AdminDeleteDialog';
 import { Account, AccountCreateRequest, AccountUpdateRequest } from '@/types/account';
 import accountService from '@/services/accountService';
 import { API_ENDPOINTS, API_BASE_URL } from '@/config/api'; // Ensure API_BASE_URL is imported or use relative path
-import CompanyTypeSelection from '@/components/onboarding/CompanyTypeSelection';
 import CompanyTypeGuard from '@/components/common/CompanyTypeGuard';
 import axios from 'axios';
 
 const AccountsPage = () => {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const { t } = useTranslation();
   const {
     canView,
@@ -119,7 +118,7 @@ const AccountsPage = () => {
   };
 
   // Helper function to flatten hierarchy for List View
-  const flattenHierarchy = (accounts: Account[]): Account[] => {
+  const flattenHierarchy = React.useCallback((accounts: Account[]): Account[] => {
     const result: Account[] = [];
 
     const flatten = (accounts: Account[], level: number = 0) => {
@@ -142,25 +141,14 @@ const AccountsPage = () => {
 
     flatten(accounts);
     return result;
-  };
-
-  // 🗑️ REMOVED: All balance modification functions
-  // Backend data is used directly without any processing
+  }, []);
 
   // Unified fetch function using only hierarchy endpoint
-  const fetchAccountData = async () => {
+  const fetchAccountData = React.useCallback(async () => {
     if (!token) return;
 
     setIsLoading(true);
     try {
-      // Silently recalculate parent balances before fetching
-      try {
-        await accountService.recalculateParentBalances(token);
-        console.log('✅ Parent balances recalculated');
-      } catch (recalcErr) {
-        console.warn('⚠️ Parent balance recalculation skipped:', recalcErr);
-      }
-
       const hierarchyData = await accountService.getAccountHierarchy(token);
       const safeHierarchy: Account[] = Array.isArray(hierarchyData) ? hierarchyData : [];
       console.log('📊 Raw Backend Data:', safeHierarchy);
@@ -177,19 +165,14 @@ const AccountsPage = () => {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [token, flattenHierarchy]);
 
-  // Load accounts on component mount
+  // The setup wizard creates the chart while this page is mounted.
   useEffect(() => {
-    if (token) {
+    if (token && user?.company_type) {
       fetchAccountData();
     }
-  }, [token]);
-
-  const handleSetupSuccess = () => {
-    // Refresh page to pick up new settings in AuthContext
-    window.location.reload();
-  };
+  }, [fetchAccountData, token, user?.company_type]);
 
   // Handle fix account header status
   const handleFixHeaderStatus = async () => {
