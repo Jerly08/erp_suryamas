@@ -673,6 +673,10 @@ func AutoMigrate(db *gorm.DB) {
 		&models.SalePayment{},
 		&models.SaleReturn{},
 		&models.SaleReturnItem{},
+		&models.SalesPromotion{},
+		&models.SalesPromotionScope{},
+		&models.SalesPromotionTarget{},
+		&models.SalesPromotionDiscountTier{},
 
 		// Invoices
 		&models.Invoice{},

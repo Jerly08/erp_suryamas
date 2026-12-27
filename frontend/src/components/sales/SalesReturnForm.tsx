@@ -14,7 +14,6 @@ import {
   FormLabel,
   FormErrorMessage,
   Input,
-  Select,
   Textarea,
   VStack,
   HStack,
@@ -34,17 +33,17 @@ import {
   Th,
   Td,
   TableContainer,
-  IconButton,
   Switch,
   Badge,
   Alert,
   AlertIcon,
-  AlertDescription
+  AlertDescription,
+  useColorModeValue
 } from '@chakra-ui/react';
 import { useForm, useFieldArray } from 'react-hook-form';
-import { FiPlus, FiTrash2, FiSave, FiX } from 'react-icons/fi';
-import salesService, { Sale, SaleReturnRequest, SaleReturnItemRequest } from '../../services/salesService';
-// TODO: Implement utility functions after proper setup
+import { FiSave, FiX } from 'react-icons/fi';
+import salesService, { Sale, SaleItem, SaleReturnRequest } from '../../services/salesService';
+import { useTranslation } from '@/hooks/useTranslation';
 
 interface SalesReturnFormProps {
   isOpen: boolean;
@@ -55,7 +54,6 @@ interface SalesReturnFormProps {
 
 interface ReturnFormData {
   return_date: string;
-  type: 'RETURN' | 'CREDIT_NOTE';
   reason: string;
   notes: string;
   return_items: Array<{
@@ -74,6 +72,32 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
 }) => {
   const [loading, setLoading] = useState(false);
   const toast = useToast();
+  const { t, language } = useTranslation();
+  // Keep every surface and text colour explicit here. The application has a
+  // separate CSS-variable theme in addition to Chakra's colour mode, and the
+  // previous hard-coded light surfaces made invoice data unreadable in dark
+  // mode.
+  const modalBg = useColorModeValue('white', 'var(--bg-secondary)');
+  const headerBg = useColorModeValue('red.50', 'rgba(229, 62, 62, 0.16)');
+  const surfaceBg = useColorModeValue('gray.50', 'var(--bg-tertiary)');
+  const tableBg = useColorModeValue('white', 'var(--bg-secondary)');
+  const inputBg = useColorModeValue('white', 'var(--bg-primary)');
+  const borderColor = useColorModeValue('gray.200', 'var(--border-color)');
+  const inputBorderColor = useColorModeValue('gray.300', 'var(--border-color)');
+  const inputHoverBorderColor = useColorModeValue('gray.400', 'whiteAlpha.500');
+  const primaryTextColor = useColorModeValue('gray.800', 'var(--text-primary)');
+  const mutedTextColor = useColorModeValue('gray.600', 'var(--text-secondary)');
+  const headingColor = useColorModeValue('gray.700', 'var(--text-primary)');
+  const headerHeadingColor = useColorModeValue('red.700', 'red.200');
+  const outstandingTextColor = useColorModeValue('orange.600', 'orange.300');
+  const summaryBg = useColorModeValue('red.50', 'rgba(229, 62, 62, 0.16)');
+  const summaryBorderColor = useColorModeValue('red.200', 'red.500');
+  const summaryTextColor = useColorModeValue('red.600', 'red.200');
+  const alertTextColor = useColorModeValue('gray.700', 'var(--text-primary)');
+  const footerShadow = useColorModeValue(
+    '0 -4px 12px rgba(0, 0, 0, 0.1)',
+    '0 -4px 12px rgba(0, 0, 0, 0.35)'
+  );
 
   const {
     register,
@@ -86,21 +110,18 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
   } = useForm<ReturnFormData>({
     defaultValues: {
       return_date: new Date().toISOString().split('T')[0],
-      type: 'RETURN',
       reason: '',
       notes: '',
       return_items: []
     }
   });
 
-  const { fields, append, remove, update } = useFieldArray({
+  const { update } = useFieldArray({
     control,
     name: 'return_items'
   });
 
   const watchReturnItems = watch('return_items');
-  const watchType = watch('type');
-
   useEffect(() => {
     if (sale && isOpen) {
       // Initialize return items from sale items
@@ -113,7 +134,6 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
 
       setValue('return_items', returnItems);
       setValue('return_date', new Date().toISOString().split('T')[0]);
-      setValue('type', 'RETURN');
       setValue('reason', '');
       setValue('notes', '');
     }
@@ -130,12 +150,13 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
 
   const handleQuantityChange = (index: number, quantity: number) => {
     const currentItem = watchReturnItems[index];
-    const maxQuantity = sale?.sale_items?.[index]?.quantity || 0;
+    const saleItem = sale?.sale_items?.[index];
+    const maxQuantity = getReturnableQuantity(saleItem);
     
     if (quantity > maxQuantity) {
       toast({
-        title: 'Invalid Quantity',
-        description: `Maximum quantity available for return is ${maxQuantity}`,
+        title: t('sales.creditNote.invalidQuantity'),
+        description: t('sales.creditNote.maximumReturnQuantity', { quantity: maxQuantity }),
         status: 'error',
         duration: 3000
       });
@@ -157,7 +178,7 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
       const saleItem = sale.sale_items?.[index];
       if (!saleItem) return total;
       
-      const itemTotal = saleItem.unit_price * returnItem.quantity;
+      const itemTotal = getReturnUnitValue(saleItem) * returnItem.quantity;
       return total + itemTotal;
     }, 0);
   };
@@ -176,8 +197,8 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
       
       if (selectedItems.length === 0) {
         toast({
-          title: 'No Items Selected',
-          description: 'Please select at least one item to return',
+          title: t('sales.creditNote.noItemsSelected'),
+          description: t('sales.creditNote.selectAtLeastOneItem'),
           status: 'error',
           duration: 3000
         });
@@ -186,7 +207,7 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
 
       const returnData: SaleReturnRequest = {
         return_date: data.return_date, // Use correct backend field name
-        type: 'RETURN',
+        type: 'CREDIT_NOTE',
         reason: data.reason,
         notes: data.notes,
         return_items: selectedItems.map(item => ({ // Use correct backend field name
@@ -199,8 +220,8 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
       await salesService.createSaleReturn(sale.id, returnData);
 
       toast({
-        title: 'Return Created',
-        description: `Return has been created successfully${data.type === 'CREDIT_NOTE' ? ' with credit note' : ''}`,
+        title: t('sales.creditNote.created'),
+        description: t('sales.creditNote.createdDescription'),
         status: 'success',
         duration: 3000
       });
@@ -210,8 +231,8 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
       onClose();
     } catch (error: any) {
       toast({
-        title: 'Error Creating Return',
-        description: error.response?.data?.message || 'Failed to create return',
+        title: t('sales.creditNote.createFailed'),
+        description: error.response?.data?.error?.context?.details || error.response?.data?.message || t('sales.creditNote.createFailedFallback'),
         status: 'error',
         duration: 5000
       });
@@ -226,12 +247,43 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
   };
 
   const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('id-ID', {
+    return new Intl.NumberFormat(language === 'id' ? 'id-ID' : 'en-US', {
       style: 'currency',
       currency: 'IDR',
       minimumFractionDigits: 0,
       maximumFractionDigits: 0
     }).format(amount);
+  };
+
+  const getReturnableQuantity = (saleItem?: SaleItem) => {
+    if (!saleItem) return 0;
+    if (saleItem.product?.is_service) return saleItem.quantity;
+
+    if ((saleItem.available_quantity || 0) > 0) {
+      return Math.min(saleItem.quantity, saleItem.available_quantity || 0);
+    }
+    if (
+      (saleItem.fulfilled_quantity || 0) > 0 &&
+      (saleItem.backorder_quantity || 0) === 0
+    ) {
+      return Math.min(saleItem.quantity, saleItem.fulfilled_quantity || 0);
+    }
+
+    // Invoices created before fulfilment tracking was introduced do not carry
+    // fulfilment fields. They are treated as fully delivered by the backend,
+    // so keep the Credit Note form usable for those existing invoices too.
+    if (
+      (saleItem.backorder_quantity || 0) === 0 &&
+      !saleItem.fulfillment_status
+    ) {
+      return saleItem.quantity;
+    }
+    return 0;
+  };
+
+  const getReturnUnitValue = (saleItem: SaleItem) => {
+    if (saleItem.quantity <= 0) return saleItem.unit_price || 0;
+    return saleItem.line_total / saleItem.quantity;
   };
 
   return (
@@ -248,34 +300,37 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
         mx={4} 
         my={2} 
         borderRadius="xl"
-        bg="white"
+        bg={modalBg}
+        borderWidth="1px"
+        borderColor={borderColor}
+        color={primaryTextColor}
         shadow="2xl"
         overflow="hidden"
         display="flex"
         flexDirection="column"
       >
         <ModalHeader 
-          bg="red.50" 
+          bg={headerBg}
           borderBottomWidth={1} 
-          borderColor="gray.200"
+          borderColor={borderColor}
           pb={4}
           pt={6}
         >
           <HStack justify="space-between" align="center">
             <Box>
-              <Text fontSize="xl" fontWeight="bold" color="red.700">
-                Create Sales Return
+              <Text fontSize="xl" fontWeight="bold" color={headerHeadingColor}>
+                {t('sales.creditNote.title')}
               </Text>
-              <Text color="gray.600" fontSize="sm" mt={1}>
-                Process product returns and generate credit notes
+              <Text color={mutedTextColor} fontSize="sm" mt={1}>
+                {t('sales.creditNote.subtitle')}
               </Text>
             </Box>
             <Badge colorScheme="red" variant="solid" px={3} py={1} borderRadius="md">
-              Return Process
+              {t('sales.creditNote.label')}
             </Badge>
           </HStack>
         </ModalHeader>
-        <ModalCloseButton />
+        <ModalCloseButton color={primaryTextColor} />
 
         <form onSubmit={handleSubmit(onSubmit)} style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
           <ModalBody 
@@ -287,23 +342,27 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
             <VStack spacing={6} align="stretch">
               {/* Sale Information */}
               {sale && (
-                <Box p={4} bg="gray.50" borderRadius="md">
+                <Box p={4} bg={surfaceBg} border="1px" borderColor={borderColor} borderRadius="md">
                   <VStack align="stretch" spacing={2}>
                     <HStack justify="space-between">
-                      <Text fontSize="sm" color="gray.600">Sale Code:</Text>
-                      <Text fontWeight="medium">{sale.code}</Text>
+                      <Text fontSize="sm" color={mutedTextColor}>{t('sales.creditNote.saleCode')}:</Text>
+                      <Text fontWeight="medium" color={primaryTextColor}>{sale.code}</Text>
                     </HStack>
                     <HStack justify="space-between">
-                      <Text fontSize="sm" color="gray.600">Customer:</Text>
-                      <Text fontWeight="medium">{sale.customer?.name || 'N/A'}</Text>
+                      <Text fontSize="sm" color={mutedTextColor}>{t('sales.creditNote.customer')}:</Text>
+                      <Text fontWeight="medium" color={primaryTextColor}>{sale.customer?.name || t('sales.creditNote.notAvailable')}</Text>
                     </HStack>
                     <HStack justify="space-between">
-                      <Text fontSize="sm" color="gray.600">Invoice Number:</Text>
-                      <Text fontWeight="medium">{sale.invoice_number || 'N/A'}</Text>
+                      <Text fontSize="sm" color={mutedTextColor}>{t('sales.creditNote.invoiceNumber')}:</Text>
+                      <Text fontWeight="medium" color={primaryTextColor}>{sale.invoice_number || t('sales.creditNote.notAvailable')}</Text>
                     </HStack>
                     <HStack justify="space-between">
-                      <Text fontSize="sm" color="gray.600">Total Amount:</Text>
-                      <Text fontWeight="bold">{formatCurrency(sale.total_amount)}</Text>
+                      <Text fontSize="sm" color={mutedTextColor}>{t('sales.creditNote.totalAmount')}:</Text>
+                      <Text fontWeight="bold" color={primaryTextColor}>{formatCurrency(sale.total_amount)}</Text>
+                    </HStack>
+                    <HStack justify="space-between">
+                      <Text fontSize="sm" color={mutedTextColor}>{t('sales.creditNote.outstandingReceivable')}:</Text>
+                      <Text fontWeight="bold" color={outstandingTextColor}>{formatCurrency(sale.outstanding_amount)}</Text>
                     </HStack>
                   </VStack>
                 </Box>
@@ -311,64 +370,74 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
 
               {/* Return Information */}
               <Box>
-                <Text fontSize="lg" fontWeight="medium" mb={4} color="gray.700">
-                  Return Information
+                <Text fontSize="lg" fontWeight="medium" mb={4} color={headingColor}>
+                  {t('sales.creditNote.returnInformation')}
                 </Text>
                 <VStack spacing={4}>
-                  <HStack w="full" spacing={4}>
-                    <FormControl isRequired isInvalid={!!errors.return_date}>
-                      <FormLabel>Return Date</FormLabel>
+                  <HStack w="full" spacing={4} align="start">
+                    <FormControl isRequired isInvalid={!!errors.return_date} maxW="260px">
+                      <FormLabel color={primaryTextColor}>{t('sales.creditNote.returnDate')}</FormLabel>
                       <Input
                         type="date"
+                        bg={inputBg}
+                        color={primaryTextColor}
+                        borderColor={inputBorderColor}
+                        _hover={{ borderColor: inputHoverBorderColor }}
                         {...register('return_date', {
-                          required: 'Return date is required'
+                          required: t('sales.creditNote.returnDateRequired')
                         })}
                       />
                       <FormErrorMessage>{errors.return_date?.message}</FormErrorMessage>
                     </FormControl>
-
-                    <FormControl>
-                      <FormLabel>Return Type</FormLabel>
-                      <Select {...register('type')}>
-                        <option value="RETURN">Product Return</option>
-                        <option value="CREDIT_NOTE">Credit Note</option>
-                      </Select>
-                    </FormControl>
+                    <Alert status="info" borderRadius="md" flex="1" mt={7} color={alertTextColor}>
+                      <AlertIcon />
+                      <AlertDescription fontSize="sm">
+                        {t('sales.creditNote.calculationInfo')}
+                      </AlertDescription>
+                    </Alert>
                   </HStack>
 
                   <FormControl isRequired isInvalid={!!errors.reason}>
-                    <FormLabel>Return Reason</FormLabel>
+                    <FormLabel color={primaryTextColor}>{t('sales.creditNote.returnReason')}</FormLabel>
                     <Textarea
+                      bg={inputBg}
+                      color={primaryTextColor}
+                      borderColor={inputBorderColor}
+                      _hover={{ borderColor: inputHoverBorderColor }}
                       {...register('reason', {
-                        required: 'Return reason is required'
+                        required: t('sales.creditNote.returnReasonRequired')
                       })}
-                      placeholder="Describe the reason for this return..."
+                      placeholder={t('sales.creditNote.returnReasonPlaceholder')}
                       rows={3}
                     />
                     <FormErrorMessage>{errors.reason?.message}</FormErrorMessage>
                   </FormControl>
 
                   <FormControl>
-                    <FormLabel>Additional Notes</FormLabel>
+                    <FormLabel color={primaryTextColor}>{t('sales.creditNote.additionalNotes')}</FormLabel>
                     <Textarea
+                      bg={inputBg}
+                      color={primaryTextColor}
+                      borderColor={inputBorderColor}
+                      _hover={{ borderColor: inputHoverBorderColor }}
                       {...register('notes')}
-                      placeholder="Any additional notes or comments..."
+                      placeholder={t('sales.creditNote.additionalNotesPlaceholder')}
                       rows={2}
                     />
                   </FormControl>
                 </VStack>
               </Box>
 
-              <Divider />
+              <Divider borderColor={borderColor} />
 
               {/* Return Items */}
               <Box>
                 <HStack justify="space-between" align="center" mb={4}>
-                  <Text fontSize="lg" fontWeight="medium" color="gray.700">
-                    Items to Return
+                  <Text fontSize="lg" fontWeight="medium" color={headingColor}>
+                    {t('sales.creditNote.items')}
                   </Text>
                   <Badge colorScheme="blue" variant="outline">
-                    {getSelectedItemsCount()} items selected
+                    {t('sales.creditNote.itemsSelected', { count: getSelectedItemsCount() })}
                   </Badge>
                 </HStack>
 
@@ -376,29 +445,29 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
                   <Alert status="info">
                     <AlertIcon />
                     <AlertDescription>
-                      No items available for return. Please ensure the sale has items.
+                      {t('sales.creditNote.noItemsAvailable')}
                     </AlertDescription>
                   </Alert>
                 ) : (
                   <Box 
                     overflowX="auto" 
                     border="1px" 
-                    borderColor="gray.200" 
+                    borderColor={borderColor}
                     borderRadius="md"
-                    bg="white"
+                    bg={tableBg}
                     shadow="sm"
                   >
                     <TableContainer>
-                      <Table variant="simple" size="sm">
+                      <Table variant="simple" size="sm" color={primaryTextColor}>
                         <Thead>
                           <Tr>
-                            <Th width="50px">Select</Th>
-                            <Th>Product</Th>
-                            <Th isNumeric>Sold Qty</Th>
-                            <Th isNumeric>Return Qty</Th>
-                            <Th isNumeric>Unit Price</Th>
-                            <Th isNumeric>Return Value</Th>
-                            <Th>Return Reason</Th>
+                            <Th width="50px">{t('sales.creditNote.select')}</Th>
+                            <Th>{t('sales.creditNote.product')}</Th>
+                            <Th isNumeric>{t('sales.creditNote.fulfilledQuantity')}</Th>
+                            <Th isNumeric>{t('sales.creditNote.returnQuantity')}</Th>
+                            <Th isNumeric>{t('sales.creditNote.unitPrice')}</Th>
+                            <Th isNumeric>{t('sales.creditNote.estimatedValue')}</Th>
+                            <Th>{t('sales.creditNote.returnReason')}</Th>
                           </Tr>
                         </Thead>
                         <Tbody>
@@ -406,8 +475,9 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
                             const saleItem = sale?.sale_items?.[index];
                             if (!saleItem) return null;
 
-                            const returnValue = returnItem.selected && returnItem.quantity 
-                              ? saleItem.unit_price * returnItem.quantity 
+                            const returnableQuantity = getReturnableQuantity(saleItem);
+                            const returnValue = returnItem.selected && returnItem.quantity
+                              ? getReturnUnitValue(saleItem) * returnItem.quantity
                               : 0;
 
                             return (
@@ -419,32 +489,37 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
                                   />
                                 </Td>
                                 <Td>
-                                  <Text fontWeight="medium">
-                                    {saleItem.product_name || saleItem.product?.name || 'Unknown Product'}
+                                  <Text fontWeight="medium" color={primaryTextColor}>
+                                    {saleItem.product_name || saleItem.product?.name || t('sales.creditNote.unknownProduct')}
                                   </Text>
-                                  <Text fontSize="xs" color="gray.500">
+                                  <Text fontSize="xs" color={mutedTextColor}>
                                     {saleItem.description || ''}
                                   </Text>
                                 </Td>
-                                <Td isNumeric>{saleItem.quantity}</Td>
+                                <Td isNumeric>{returnableQuantity}</Td>
                                 <Td>
                                   <NumberInput
                                     size="sm"
                                     min={0}
-                                    max={saleItem.quantity}
+                                    max={returnableQuantity}
                                     value={returnItem.quantity}
                                     onChange={(_, valueNumber) => handleQuantityChange(index, valueNumber || 0)}
                                     isDisabled={!returnItem.selected}
                                     width="80px"
                                   >
-                                    <NumberInputField />
+                                    <NumberInputField
+                                      bg={inputBg}
+                                      color={primaryTextColor}
+                                      borderColor={inputBorderColor}
+                                      _hover={{ borderColor: inputHoverBorderColor }}
+                                    />
                                     <NumberInputStepper>
                                       <NumberIncrementStepper />
                                       <NumberDecrementStepper />
                                     </NumberInputStepper>
                                   </NumberInput>
                                 </Td>
-                                <Td isNumeric>{formatCurrency(saleItem.unit_price)}</Td>
+                                <Td isNumeric>{formatCurrency(getReturnUnitValue(saleItem))}</Td>
                                 <Td isNumeric>
                                   <Text fontWeight={returnValue > 0 ? "bold" : "normal"}>
                                     {formatCurrency(returnValue)}
@@ -453,7 +528,11 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
                                 <Td>
                                   <Input
                                     size="sm"
-                                    placeholder="Item reason"
+                                    bg={inputBg}
+                                    color={primaryTextColor}
+                                    borderColor={inputBorderColor}
+                                    _hover={{ borderColor: inputHoverBorderColor }}
+                                    placeholder={t('sales.creditNote.itemReasonPlaceholder')}
                                     value={returnItem.reason}
                                     onChange={(e) => {
                                       const currentItem = watchReturnItems[index];
@@ -477,22 +556,22 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
 
                 {/* Return Summary */}
                 {getSelectedItemsCount() > 0 && (
-                  <Box mt={4} p={4} bg="red.50" borderRadius="md" border="1px" borderColor="red.200">
+                  <Box mt={4} p={4} bg={summaryBg} borderRadius="md" border="1px" borderColor={summaryBorderColor}>
                     <HStack justify="space-between">
                       <VStack align="start" spacing={1}>
-                        <Text fontSize="sm" color="red.600" fontWeight="medium">
-                          Return Summary
+                        <Text fontSize="sm" color={summaryTextColor} fontWeight="medium">
+                          {t('sales.creditNote.returnSummary')}
                         </Text>
-                        <Text fontSize="xs" color="red.500">
-                          {getSelectedItemsCount()} items selected for return
+                        <Text fontSize="xs" color={summaryTextColor}>
+                          {t('sales.creditNote.itemsSelectedForReturn', { count: getSelectedItemsCount() })}
                         </Text>
                       </VStack>
                       <VStack align="end" spacing={1}>
-                        <Text fontSize="lg" fontWeight="bold" color="red.600">
+                        <Text fontSize="lg" fontWeight="bold" color={summaryTextColor}>
                           {formatCurrency(calculateReturnTotal())}
                         </Text>
-                        <Text fontSize="xs" color="red.500">
-                          Total Return Value
+                        <Text fontSize="xs" color={summaryTextColor}>
+                          {t('sales.creditNote.estimatedBeforeDiscountTax')}
                         </Text>
                       </VStack>
                     </HStack>
@@ -506,9 +585,9 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
             position="sticky"
             bottom={0}
             borderTopWidth={2} 
-            borderColor="gray.300" 
-            bg="white"
-            boxShadow="0 -4px 12px rgba(0, 0, 0, 0.1)"
+            borderColor={borderColor}
+            bg={modalBg}
+            boxShadow={footerShadow}
             px={6}
             py={4}
             mt={6}
@@ -518,14 +597,15 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
             <HStack justify="space-between" spacing={4} w="full">
               {/* Left side - Return info */}
               <HStack spacing={2}>
-                <Text fontSize="sm" color="gray.500">
-                  {getSelectedItemsCount()} items • {formatCurrency(calculateReturnTotal())}
+                <Text fontSize="sm" color={mutedTextColor}>
+                  {t('sales.creditNote.summary', {
+                    count: getSelectedItemsCount(),
+                    amount: formatCurrency(calculateReturnTotal())
+                  })}
                 </Text>
-                {watchType === 'CREDIT_NOTE' && (
-                  <Badge colorScheme="blue" variant="subtle" fontSize="xs">
-                    Credit Note
-                  </Badge>
-                )}
+                <Badge colorScheme="blue" variant="subtle" fontSize="xs">
+                  {t('sales.creditNote.label')}
+                </Badge>
               </HStack>
               
               {/* Right side - Action buttons */}
@@ -539,7 +619,7 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
                   colorScheme="gray"
                   minW="120px"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
                 <Button
                   leftIcon={loading ? undefined : <FiSave />}
@@ -547,7 +627,7 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
                   colorScheme="red"
                   size="lg"
                   isLoading={loading}
-                  loadingText="Processing..."
+                  loadingText={t('sales.creditNote.processing')}
                   minW="150px"
                   shadow="md"
                   isDisabled={getSelectedItemsCount() === 0}
@@ -559,7 +639,7 @@ const SalesReturnForm: React.FC<SalesReturnFormProps> = ({
                     transform: "translateY(0)",
                   }}
                 >
-                  Create Return
+                  {t('sales.creditNote.create')}
                 </Button>
               </HStack>
             </HStack>

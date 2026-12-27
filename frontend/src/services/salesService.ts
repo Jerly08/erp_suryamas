@@ -12,6 +12,7 @@ export interface Sale {
   sales_person_id?: number;
   invoice_type_id?: number; // Selected invoice type (affects numbering)
   project_id?: number;
+  source_order_id?: number;
   project?: {
     id: number;
     name: string;
@@ -22,18 +23,23 @@ export interface Sale {
     | "DRAFT"
     | "PENDING"
     | "CONFIRMED"
+    | "COMPLETED"
     | "INVOICED"
+    | "PARTIALLY_PAID"
     | "PAID"
     | "OVERDUE"
+    | "CREDITED"
     | "CANCELLED";
   settlement_status?:
     | "DRAFT"
     | "PENDING"
     | "CONFIRMED"
+    | "COMPLETED"
     | "INVOICED"
     | "PARTIALLY_PAID"
     | "PAID"
     | "OVERDUE"
+    | "CREDITED"
     | "CANCELLED";
   date: string;
   due_date?: string;
@@ -44,6 +50,14 @@ export interface Sale {
   sub_total: number; // Read-only alias for backend compatibility
   discount_percent: number;
   discount_amount: number;
+  /** Operator-entered header rate, separate from the effective promo rate. */
+  manual_discount_percent?: number;
+  promotion_code?: string;
+  /** Optional campaign selected by the operator, not the audit code list. */
+  promotion_selection_code?: string;
+  promotion_summary?: string;
+  promotion_discount_amount?: number;
+  promotion_header_discount_amount?: number;
   discount: number; // Legacy field for compatibility
   taxable_amount: number;
   net_before_tax?: number;
@@ -117,6 +131,8 @@ export interface SaleItem {
   unit_price: number;
   discount_percent: number;
   discount_amount: number;
+  /** Exact manual item deduction before automatic promotions. */
+  manual_discount_amount?: number;
   line_total: number;
   taxable: boolean;
   ppn_amount: number;
@@ -209,8 +225,9 @@ export interface SaleReturn {
   status: "PENDING" | "APPROVED" | "REJECTED";
   notes?: string;
   user_id: number;
-  approved_by?: number;
+  approver_id?: number;
   approved_at?: string;
+  journal_entry_id?: number;
 
   // Relations
   return_items?: SaleReturnItem[];
@@ -238,6 +255,7 @@ export interface SaleCreateRequest {
   currency?: string;
   exchange_rate?: number;
   discount_percent?: number;
+  promotion_code?: string;
   ppn_percent?: number;
   pph_percent?: number;
   pph_type?: string;
@@ -288,6 +306,7 @@ export interface SaleUpdateRequest {
   due_date?: string;
   valid_until?: string;
   discount_percent?: number;
+  promotion_code?: string;
   ppn_percent?: number;
   pph_percent?: number;
   pph_type?: string;
@@ -422,6 +441,7 @@ export interface SalesFilter {
   page?: number;
   limit?: number;
   status?: string;
+  type?: string;
   customer_id?: string;
   project_id?: string;
   start_date?: string;
@@ -431,7 +451,7 @@ export interface SalesFilter {
 
 type SalesReportFilter = Pick<
   SalesFilter,
-  "start_date" | "end_date" | "status" | "customer_id" | "project_id" | "search"
+  "start_date" | "end_date" | "status" | "type" | "customer_id" | "project_id" | "search"
 >;
 
 const buildSalesReportParams = (filters: SalesReportFilter): URLSearchParams => {
@@ -439,6 +459,7 @@ const buildSalesReportParams = (filters: SalesReportFilter): URLSearchParams => 
   if (filters.start_date) params.append("start_date", filters.start_date);
   if (filters.end_date) params.append("end_date", filters.end_date);
   if (filters.status) params.append("status", filters.status);
+  if (filters.type) params.append("type", filters.type);
   if (filters.customer_id) params.append("customer_id", filters.customer_id);
   if (filters.project_id) params.append("project_id", filters.project_id);
   if (filters.search) params.append("search", filters.search);
@@ -745,9 +766,14 @@ class SalesService {
     data: SaleReturnRequest,
   ): Promise<SaleReturn> {
     // Transform frontend format to backend format
+    const returnDate = data.return_date || data.date || new Date().toISOString();
+    const normalizedReturnDate = /^\d{4}-\d{2}-\d{2}$/.test(returnDate)
+      ? `${returnDate}T00:00:00.000Z`
+      : returnDate;
     const backendData = {
       sale_id: saleId,
-      return_date: data.return_date || data.date || new Date().toISOString(),
+      return_date: normalizedReturnDate,
+      type: data.type || "CREDIT_NOTE",
       reason: data.reason,
       notes: data.notes,
       return_items: data.return_items || data.items || [],
@@ -756,7 +782,7 @@ class SalesService {
       API_ENDPOINTS.SALES_RETURNS(saleId),
       backendData,
     );
-    return response.data;
+    return response.data?.data || response.data;
   }
 
   async getSaleReturns(
@@ -766,7 +792,7 @@ class SalesService {
     const response = await api.get(
       `${API_ENDPOINTS.SALES_ALL_RETURNS}?page=${page}&limit=${limit}`,
     );
-    return response.data;
+    return response.data?.data || response.data;
   }
 
   // Reporting and Analytics
@@ -778,6 +804,7 @@ class SalesService {
     if (filters.start_date) params.append("start_date", filters.start_date);
     if (filters.end_date) params.append("end_date", filters.end_date);
     if (filters.status) params.append("status", filters.status);
+    if (filters.type) params.append("type", filters.type);
     if (filters.customer_id) params.append("customer_id", filters.customer_id);
     if (filters.project_id) params.append("project_id", filters.project_id);
     if (filters.search) params.append("search", filters.search);

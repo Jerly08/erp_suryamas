@@ -7,13 +7,17 @@ import (
 )
 
 type Sale struct {
-	ID                uint       `json:"id" gorm:"primaryKey"`
-	Code              string     `json:"code" gorm:"unique;not null;size:20"`
-	CustomerID        uint       `json:"customer_id" gorm:"not null;index"`
-	UserID            uint       `json:"user_id" gorm:"not null;index"`
-	SalesPersonID     *uint      `json:"sales_person_id" gorm:"index"`
-	InvoiceTypeID     *uint      `json:"invoice_type_id" gorm:"index"`
-	ProjectID         *uint      `json:"project_id" gorm:"index"`
+	ID            uint   `json:"id" gorm:"primaryKey"`
+	Code          string `json:"code" gorm:"unique;not null;size:20"`
+	CustomerID    uint   `json:"customer_id" gorm:"not null;index"`
+	UserID        uint   `json:"user_id" gorm:"not null;index"`
+	SalesPersonID *uint  `json:"sales_person_id" gorm:"index"`
+	InvoiceTypeID *uint  `json:"invoice_type_id" gorm:"index"`
+	ProjectID     *uint  `json:"project_id" gorm:"index"`
+	// SourceOrderID links an invoice created from a Sales Order to its source
+	// document.  The invoice remains its own financial document: it has a
+	// different ID, number, journal, stock movement, and payment trail.
+	SourceOrderID     *uint      `json:"source_order_id,omitempty" gorm:"index"`
 	Type              string     `json:"type" gorm:"size:20;default:'INVOICE'"` // QUOTATION, ORDER, INVOICE
 	Date              time.Time  `json:"date"`
 	DueDate           time.Time  `json:"due_date"`
@@ -29,7 +33,27 @@ type Sale struct {
 	SubTotal          float64    `json:"sub_total" gorm:"-"` // Read-only alias for frontend consistency
 	DiscountPercent   float64    `json:"discount_percent" gorm:"type:decimal(5,2);default:0"`
 	DiscountAmount    float64    `json:"discount_amount" gorm:"type:decimal(15,2);default:0"`
-	TaxableAmount     float64    `json:"taxable_amount" gorm:"type:decimal(15,2);default:0"`
+	// ManualDiscountPercent keeps the operator-entered header discount separate
+	// from the calculated effective DiscountPercent. The latter may include a
+	// fixed/automatic sales promotion and therefore cannot safely be used as an
+	// input when a draft sale is recalculated.
+	ManualDiscountPercent float64 `json:"manual_discount_percent" gorm:"type:decimal(5,2);default:0"`
+	// Promotion fields are a persisted snapshot of the commercial rule applied
+	// when this draft document was calculated. They make the invoice auditable
+	// without coupling the sales flow to an external promotion platform.
+	PromotionCode           string  `json:"promotion_code" gorm:"size:50;index"`
+	PromotionSummary        string  `json:"promotion_summary" gorm:"type:text"`
+	PromotionDiscountAmount float64 `json:"promotion_discount_amount" gorm:"type:decimal(15,2);default:0"`
+	// PromotionHeaderDiscountAmount is the exact portion of a promotion that
+	// applies to the document total (rather than an individual item). It lets
+	// the calculation retain a fixed rebate/cashback amount without converting
+	// it into the legacy two-decimal DiscountPercent field.
+	PromotionHeaderDiscountAmount float64 `json:"promotion_header_discount_amount" gorm:"type:decimal(15,2);default:0"`
+	// PromotionSelectionCode is the optional campaign selected by the user.
+	// PromotionCode remains the auditable, calculated list of promotions that
+	// actually applied to the document.
+	PromotionSelectionCode string  `json:"promotion_selection_code" gorm:"size:50;index"`
+	TaxableAmount          float64 `json:"taxable_amount" gorm:"type:decimal(15,2);default:0"`
 	// Legacy tax fields (kept for backward compatibility)
 	Tax        float64 `json:"tax" gorm:"type:decimal(15,2);default:0"`
 	PPN        float64 `json:"ppn" gorm:"type:decimal(15,2);default:0"`
@@ -85,6 +109,7 @@ type Sale struct {
 	SalesPerson       *Contact              `json:"sales_person" gorm:"foreignKey:SalesPersonID"`
 	InvoiceType       *InvoiceType          `json:"invoice_type" gorm:"foreignKey:InvoiceTypeID"`
 	Project           *Project              `json:"project,omitempty" gorm:"foreignKey:ProjectID"`
+	SourceOrder       *Sale                 `json:"source_order,omitempty" gorm:"foreignKey:SourceOrderID"`
 	SaleItems         []SaleItem            `json:"sale_items" gorm:"foreignKey:SaleID"`
 	PaymentSchedules  []SalePaymentSchedule `json:"payment_schedules" gorm:"foreignKey:SaleID"`
 	SalePayments      []SalePayment         `json:"sale_payments" gorm:"foreignKey:SaleID"`
@@ -99,30 +124,33 @@ func (s *Sale) AfterFind(tx *gorm.DB) (err error) {
 }
 
 type SaleItem struct {
-	ID                  uint    `json:"id" gorm:"primaryKey"`
-	SaleID              uint    `json:"sale_id" gorm:"not null;index"`
-	ProductID           uint    `json:"product_id" gorm:"not null;index"`
-	ProductName         string  `json:"product_name" gorm:"size:255;default:''"`
-	Description         string  `json:"description" gorm:"type:text"`
-	Location            string  `json:"location" gorm:"size:255"`
-	Quantity            int     `json:"quantity" gorm:"not null"`
-	UnitPrice           float64 `json:"unit_price" gorm:"type:decimal(15,2);default:0"`
-	DiscountPercent     float64 `json:"discount_percent" gorm:"type:decimal(5,2);default:0"`
-	DiscountAmount      float64 `json:"discount_amount" gorm:"type:decimal(15,2);default:0"`
-	LineTotal           float64 `json:"line_total" gorm:"type:decimal(15,2);default:0"`
-	Taxable             bool    `json:"taxable" gorm:"default:true"`
-	PPNAmount           float64 `json:"ppn_amount" gorm:"type:decimal(15,2);default:0"`
-	PPhAmount           float64 `json:"pph_amount" gorm:"type:decimal(15,2);default:0"`
-	TotalTax            float64 `json:"total_tax" gorm:"type:decimal(15,2);default:0"`
-	FinalAmount         float64 `json:"final_amount" gorm:"type:decimal(15,2);default:0"`
-	AvailableQuantity   int     `json:"available_quantity" gorm:"default:0"`
-	FulfilledQuantity   int     `json:"fulfilled_quantity" gorm:"default:0"`
-	BackorderQuantity   int     `json:"backorder_quantity" gorm:"default:0"`
-	EstimatedUnitCost   float64 `json:"estimated_unit_cost" gorm:"type:decimal(15,2);default:0"`
-	EstimatedCOGSAmount float64 `json:"estimated_cogs_amount" gorm:"type:decimal(15,2);default:0"`
-	ActualCOGSAmount    float64 `json:"actual_cogs_amount" gorm:"type:decimal(15,2);default:0"`
-	COGSVarianceAmount  float64 `json:"cogs_variance_amount" gorm:"type:decimal(15,2);default:0"`
-	FulfillmentStatus   string  `json:"fulfillment_status" gorm:"size:30;default:'IN_STOCK'"`
+	ID              uint    `json:"id" gorm:"primaryKey"`
+	SaleID          uint    `json:"sale_id" gorm:"not null;index"`
+	ProductID       uint    `json:"product_id" gorm:"not null;index"`
+	ProductName     string  `json:"product_name" gorm:"size:255;default:''"`
+	Description     string  `json:"description" gorm:"type:text"`
+	Location        string  `json:"location" gorm:"size:255"`
+	Quantity        int     `json:"quantity" gorm:"not null"`
+	UnitPrice       float64 `json:"unit_price" gorm:"type:decimal(15,2);default:0"`
+	DiscountPercent float64 `json:"discount_percent" gorm:"type:decimal(5,2);default:0"`
+	DiscountAmount  float64 `json:"discount_amount" gorm:"type:decimal(15,2);default:0"`
+	// ManualDiscountAmount is the exact manual item deduction before automatic
+	// promotions. DiscountAmount remains the calculated total (manual + promo).
+	ManualDiscountAmount float64 `json:"manual_discount_amount" gorm:"type:decimal(15,2);default:0"`
+	LineTotal            float64 `json:"line_total" gorm:"type:decimal(15,2);default:0"`
+	Taxable              bool    `json:"taxable" gorm:"default:true"`
+	PPNAmount            float64 `json:"ppn_amount" gorm:"type:decimal(15,2);default:0"`
+	PPhAmount            float64 `json:"pph_amount" gorm:"type:decimal(15,2);default:0"`
+	TotalTax             float64 `json:"total_tax" gorm:"type:decimal(15,2);default:0"`
+	FinalAmount          float64 `json:"final_amount" gorm:"type:decimal(15,2);default:0"`
+	AvailableQuantity    int     `json:"available_quantity" gorm:"default:0"`
+	FulfilledQuantity    int     `json:"fulfilled_quantity" gorm:"default:0"`
+	BackorderQuantity    int     `json:"backorder_quantity" gorm:"default:0"`
+	EstimatedUnitCost    float64 `json:"estimated_unit_cost" gorm:"type:decimal(15,2);default:0"`
+	EstimatedCOGSAmount  float64 `json:"estimated_cogs_amount" gorm:"type:decimal(15,2);default:0"`
+	ActualCOGSAmount     float64 `json:"actual_cogs_amount" gorm:"type:decimal(15,2);default:0"`
+	COGSVarianceAmount   float64 `json:"cogs_variance_amount" gorm:"type:decimal(15,2);default:0"`
+	FulfillmentStatus    string  `json:"fulfillment_status" gorm:"size:30;default:'IN_STOCK'"`
 	// Computed fields - these are calculated and should not be set directly
 	TotalPrice       float64        `json:"total_price" gorm:"type:decimal(15,2);default:0;->"` // Read-only: Same as LineTotal
 	Discount         float64        `json:"discount" gorm:"type:decimal(15,2);default:0;->"`    // Read-only: Legacy field
@@ -186,11 +214,16 @@ const (
 	SaleStatusOverdue       = "OVERDUE"
 	SaleStatusPaid          = "PAID"
 	SaleStatusPartiallyPaid = "PARTIALLY_PAID"
+	// SaleStatusCredited means an issued credit note has settled the remaining
+	// receivable. It is deliberately distinct from PAID: no customer receipt or
+	// cash/bank movement occurred.
+	SaleStatusCredited = "CREDITED"
 )
 
 // Filter and Request DTOs
 type SalesFilter struct {
 	Status     string `json:"status"`
+	Type       string `json:"type"`
 	CustomerID string `json:"customer_id"`
 	ProjectID  string `json:"project_id"`
 	StartDate  string `json:"start_date"`
@@ -212,6 +245,7 @@ type SaleCreateRequest struct {
 	Currency        string     `json:"currency"`
 	ExchangeRate    *float64   `json:"exchange_rate"`
 	DiscountPercent float64    `json:"discount_percent"`
+	PromotionCode   string     `json:"promotion_code"`
 	// Legacy tax fields (for backward compatibility)
 	PPNPercent *float64 `json:"ppn_percent"`
 	PPhPercent float64  `json:"pph_percent"`
@@ -248,6 +282,7 @@ type SaleUpdateRequest struct {
 	DueDate         *time.Time `json:"due_date"`
 	ValidUntil      *time.Time `json:"valid_until"`
 	DiscountPercent *float64   `json:"discount_percent"`
+	PromotionCode   *string    `json:"promotion_code"`
 	// Legacy tax fields (for backward compatibility)
 	PPNPercent *float64 `json:"ppn_percent"`
 	PPhPercent *float64 `json:"pph_percent"`
@@ -316,11 +351,13 @@ type SaleReturn struct {
 	SaleID           uint           `json:"sale_id" gorm:"not null;index"`
 	UserID           uint           `json:"user_id" gorm:"not null;index"`
 	ApproverID       *uint          `json:"approver_id" gorm:"index"`
+	ApprovedAt       *time.Time     `json:"approved_at,omitempty" gorm:"index"`
 	ReturnNumber     string         `json:"return_number" gorm:"size:50"`
 	Type             string         `json:"type" gorm:"size:20"`
 	Date             time.Time      `json:"date"`
 	Reason           string         `json:"reason" gorm:"type:text"`
 	CreditNoteNumber string         `json:"credit_note_number" gorm:"size:50"`
+	JournalEntryID   *uint64        `json:"journal_entry_id,omitempty" gorm:"index"`
 	TotalAmount      float64        `json:"total_amount" gorm:"type:decimal(15,2);default:0"`
 	Status           string         `json:"status" gorm:"size:20;default:'PENDING'"`
 	Notes            string         `json:"notes" gorm:"type:text"`
@@ -329,10 +366,11 @@ type SaleReturn struct {
 	DeletedAt        gorm.DeletedAt `json:"-" gorm:"index"`
 
 	// Relations
-	Sale        Sale             `json:"sale" gorm:"foreignKey:SaleID"`
-	User        User             `json:"user" gorm:"foreignKey:UserID"`
-	Approver    *User            `json:"approver" gorm:"foreignKey:ApproverID"`
-	ReturnItems []SaleReturnItem `json:"return_items" gorm:"foreignKey:SaleReturnID"`
+	Sale         Sale              `json:"sale" gorm:"foreignKey:SaleID"`
+	User         User              `json:"user" gorm:"foreignKey:UserID"`
+	Approver     *User             `json:"approver" gorm:"foreignKey:ApproverID"`
+	JournalEntry *SSOTJournalEntry `json:"journal_entry,omitempty" gorm:"foreignKey:JournalEntryID;references:ID"`
+	ReturnItems  []SaleReturnItem  `json:"return_items" gorm:"foreignKey:SaleReturnID"`
 }
 
 type SaleReturnItem struct {
@@ -464,8 +502,11 @@ type SaleLatePPh23Request struct {
 }
 
 type SaleReturnRequest struct {
-	SaleID      uint                    `json:"sale_id" binding:"required"`
+	// SaleID is populated from the URL by the controller. It remains optional in
+	// JSON for backwards compatibility with clients that previously sent it.
+	SaleID      uint                    `json:"sale_id"`
 	ReturnDate  time.Time               `json:"return_date" binding:"required"`
+	Type        string                  `json:"type"`
 	Reason      string                  `json:"reason" binding:"required"`
 	Notes       string                  `json:"notes"`
 	ReturnItems []SaleReturnItemRequest `json:"return_items" binding:"required,min=1"`
@@ -567,6 +608,10 @@ func ResolveSaleSettlementStatus(status string, paidAmount, outstandingAmount fl
 	switch status {
 	case SaleStatusCancelled:
 		return SaleStatusCancelled
+	case SaleStatusCredited:
+		// A credit note can settle receivables without a cash receipt. Keep this
+		// distinct from PAID in API responses and UI badges.
+		return SaleStatusCredited
 	case SaleStatusDraft, SaleStatusPending, SaleStatusConfirmed:
 		return status
 	}

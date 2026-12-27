@@ -67,6 +67,7 @@ import salesService, {
   Sale,
   SaleCreateRequest,
   SaleUpdateRequest,
+  SaleItem,
   SaleItemRequest,
   SaleItemUpdateRequest,
   SalePaymentScheduleRequest,
@@ -82,6 +83,11 @@ import {
   filterOperationalCashBankAccounts,
 } from "@/utils/accountFilters";
 import { calculateSalesAmounts } from "@/utils/salesCalculation";
+import salesPromotionService, {
+  SalesPromotionPreviewRequest,
+  SalesPromotionPreviewResult,
+} from "@/services/salesPromotionService";
+import type { Product } from "@/services/productService";
 
 interface SalesFormProps {
   isOpen: boolean;
@@ -90,6 +96,17 @@ interface SalesFormProps {
   sale?: Sale | null;
   initialData?: Sale | null; // For duplication/cloning
 }
+
+// Keep the document values aligned with the backend SaleType constants.
+const SALE_DOCUMENT_TYPES = ["QUOTATION", "ORDER", "INVOICE"] as const;
+type SaleDocumentType = (typeof SALE_DOCUMENT_TYPES)[number];
+const DEFAULT_SALE_DOCUMENT_TYPE: SaleDocumentType = "ORDER";
+
+const isSaleDocumentType = (value?: string): value is SaleDocumentType =>
+  !!value && (SALE_DOCUMENT_TYPES as readonly string[]).includes(value);
+
+const normalizeSaleDocumentType = (value?: string): SaleDocumentType =>
+  isSaleDocumentType(value) ? value : DEFAULT_SALE_DOCUMENT_TYPE;
 
 type AccountCatalogRow = {
   id: number;
@@ -135,13 +152,14 @@ interface FormData {
   sales_person_id?: number;
   project_id?: number;
   invoice_type_id?: number;
-  type: string;
+  type: SaleDocumentType;
   date: string;
   due_date?: string;
   valid_until?: string;
   currency: string;
   exchange_rate: number;
   discount_percent: number;
+  promotion_code?: string;
   // Payment method and accounting fields
   payment_method_type: "CASH" | "BANK" | "CREDIT";
   cash_bank_id?: number;
@@ -188,6 +206,165 @@ interface FormData {
   }>;
 }
 
+type PromotionPreviewStatus = "idle" | "loading" | "ready" | "error";
+
+type PromotionPreviewSourceItem = {
+  sourceIndex: number;
+  productId: number;
+  grossAmount: number;
+  /** Amount after the user-entered item discount, before promo discount. */
+  lineAmount: number;
+};
+
+type PreparedPromotionPreview = {
+  payload: SalesPromotionPreviewRequest;
+  sourceItems: PromotionPreviewSourceItem[];
+};
+
+const roundMoney = (value: number) =>
+  Math.round((Math.max(0, value) + Number.EPSILON) * 100) / 100;
+
+const calculateManualLineTotal = (
+  item: Pick<
+    FormData["items"][number],
+    "quantity" | "unit_price" | "discount_percent"
+  >,
+) => {
+  const quantity = Math.max(0, Number(item?.quantity) || 0);
+  const unitPrice = Math.max(0, Number(item?.unit_price) || 0);
+  const discountPercent = Math.min(
+    100,
+    Math.max(0, Number(item?.discount_percent) || 0),
+  );
+  return roundMoney(quantity * unitPrice * (1 - discountPercent / 100));
+};
+
+const clampDiscountPercent = (value: number) =>
+  Math.min(100, Math.max(0, Number(value) || 0));
+
+/**
+ * A promotion snapshot means legacy effective discount fields contain server
+ * output (manual + automatic promo), rather than the value the operator typed.
+ */
+const hasPersistedPromotionSnapshot = (sale: Sale) =>
+  Math.max(0, Number(sale.promotion_discount_amount) || 0) > 0 ||
+  Math.max(0, Number(sale.promotion_header_discount_amount) || 0) > 0 ||
+  Boolean(sale.promotion_code?.trim()) ||
+  Boolean(sale.promotion_summary?.trim());
+
+const resolveManualHeaderDiscountPercent = (sale: Sale) => {
+  const manualDiscountPercent = clampDiscountPercent(
+    Number(sale.manual_discount_percent) || 0,
+  );
+
+  // Older documents do not have the manual snapshot. Their effective rate is
+  // safe as a fallback only when no automatic promotion was ever persisted.
+  if (manualDiscountPercent > 0 || hasPersistedPromotionSnapshot(sale)) {
+    return manualDiscountPercent;
+  }
+  return clampDiscountPercent(Number(sale.discount_percent) || 0);
+};
+
+const resolveManualItemDiscountPercent = (
+  item: SaleItem,
+  hasPromotionSnapshot: boolean,
+) => {
+  const grossAmount =
+    Math.max(0, Number(item.quantity) || 0) *
+    Math.max(0, Number(item.unit_price) || 0);
+  const manualDiscountAmount = Math.max(
+    0,
+    Number(item.manual_discount_amount) || 0,
+  );
+
+  if (manualDiscountAmount > 0 || hasPromotionSnapshot) {
+    return grossAmount > 0
+      ? clampDiscountPercent((manualDiscountAmount / grossAmount) * 100)
+      : 0;
+  }
+
+  // Legacy rows without a promotion snapshot stored only the manual rate.
+  return clampDiscountPercent(Number(item.discount_percent) || 0);
+};
+
+/**
+ * Only send a complete catalogue-item document to the API.  The server must
+ * remain authoritative and currently requires a product ID for every preview
+ * line; a partially filled/manual row therefore waits until it is complete
+ * instead of producing a misleading promotion total.
+ */
+const preparePromotionPreview = (
+  items: FormData["items"],
+  customerID: number,
+  transactionDate?: string,
+  discountPercent = 0,
+  promotionCode?: string,
+): PreparedPromotionPreview | null => {
+  const pricedItems = items
+    .map((item, sourceIndex) => {
+      const grossAmount = roundMoney(
+        Math.max(0, Number(item.quantity) || 0) *
+          Math.max(0, Number(item.unit_price) || 0),
+      );
+      return { item, sourceIndex, grossAmount };
+    })
+    .filter(({ grossAmount }) => grossAmount > 0);
+
+  if (pricedItems.length === 0) {
+    return null;
+  }
+
+  if (
+    pricedItems.some(({ item }) => (Number(item.product_id) || 0) <= 0)
+  ) {
+    return null;
+  }
+
+  const sourceItems = pricedItems.map(({ item, sourceIndex, grossAmount }) => ({
+    sourceIndex,
+    productId: Number(item.product_id),
+    grossAmount,
+    lineAmount: calculateManualLineTotal(item),
+  }));
+  const invoiceSubtotal = roundMoney(
+    sourceItems.reduce((total, item) => total + item.grossAmount, 0),
+  );
+
+  if (invoiceSubtotal <= 0) {
+    return null;
+  }
+
+  const normalizedPromotionCode = promotionCode?.trim().toUpperCase();
+  return {
+    sourceItems,
+    payload: {
+      customer_id: Math.max(0, Number(customerID) || 0),
+      transaction_date: transactionDate || undefined,
+      invoice_subtotal: invoiceSubtotal,
+      discount_percent: Math.min(
+        100,
+        Math.max(0, Number(discountPercent) || 0),
+      ),
+      items: sourceItems.map(({ sourceIndex, grossAmount }) => {
+        const item = items[sourceIndex];
+        return {
+          product_id: Number(item.product_id),
+          quantity: Math.max(0, Number(item.quantity) || 0),
+          unit_price: Math.max(0, Number(item.unit_price) || 0),
+          line_amount: grossAmount,
+          discount_percent: Math.min(
+            100,
+            Math.max(0, Number(item.discount_percent) || 0),
+          ),
+        };
+      }),
+      ...(normalizedPromotionCode
+        ? { promotion_code: normalizedPromotionCode }
+        : {}),
+    },
+  };
+};
+
 type ShippingTreatment = "buyer_taxable" | "buyer_non_taxable" | "buyer_direct";
 
 const resolveShippingTreatment = (
@@ -224,7 +401,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
   const [loading, setLoading] = useState(false);
   const [customers, setCustomers] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
-  const [products, setProducts] = useState<any[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [salesPersons, setSalesPersons] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [defaultRevenueAccountId, setDefaultRevenueAccountId] = useState<
@@ -239,11 +416,16 @@ const SalesForm: React.FC<SalesFormProps> = ({
   const [invoiceTypes, setInvoiceTypes] = useState<InvoiceType[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [defaultTaxRate, setDefaultTaxRate] = useState<number>(0);
+  const [promotionPreview, setPromotionPreview] =
+    useState<SalesPromotionPreviewResult | null>(null);
+  const [promotionPreviewStatus, setPromotionPreviewStatus] =
+    useState<PromotionPreviewStatus>("idle");
   const [validationError, setValidationError] =
     useState<ParsedValidationError | null>(null);
   const toast = useToast();
   const { user, token } = useAuth();
   const modalBodyRef = useRef<HTMLDivElement>(null);
+  const promotionPreviewRequestRef = useRef(0);
 
   // Color mode values for dark mode support
   const modalBg = useColorModeValue("white", "gray.800");
@@ -264,6 +446,8 @@ const SalesForm: React.FC<SalesFormProps> = ({
   const alertBorderColor = useColorModeValue("blue.200", "blue.700");
   const readOnlyBg = useColorModeValue("gray.100", "whiteAlpha.100");
   const successTextColor = useColorModeValue("green.600", "green.200");
+  const promotionPreviewBg = useColorModeValue("purple.50", "whiteAlpha.100");
+  const promotionPreviewBorder = useColorModeValue("purple.200", "purple.500");
   const manualEntryBg = useColorModeValue(
     "orange.50",
     "rgba(221, 107, 32, 0.16)",
@@ -300,7 +484,8 @@ const SalesForm: React.FC<SalesFormProps> = ({
   // For new sales, check create permission; for editing, check edit permission
   const hasPermission = sale ? canEditSales : canCreateSales;
 
-  // Partial Edit: if sale is not DRAFT, lock financial fields (items, customer, tax, discount)
+  // Once confirmed, the commercial values must remain immutable so the user
+  // cannot change an approved sale before or after it is invoiced.
   const isInvoiced = !!(sale && sale.status && sale.status !== "DRAFT");
 
   // If modal is opened but user doesn't have permission, close it and show error
@@ -331,11 +516,12 @@ const SalesForm: React.FC<SalesFormProps> = ({
     formState: { errors },
   } = useForm<FormData>({
     defaultValues: {
-      type: "INVOICE",
+      type: DEFAULT_SALE_DOCUMENT_TYPE,
       currency: "IDR",
       exchange_rate: 1,
       project_id: undefined,
       discount_percent: 0,
+      promotion_code: "",
       // Legacy tax fields — will be overridden by system settings in loadFormData
       ppn_percent: 0,
       pph_percent: 0,
@@ -382,7 +568,9 @@ const SalesForm: React.FC<SalesFormProps> = ({
   });
 
   const watchItems = watch("items");
+  const watchCustomerId = watch("customer_id");
   const watchDiscountPercent = watch("discount_percent");
+  const watchPromotionCode = watch("promotion_code");
   // Legacy tax fields
   const watchPPNPercent = watch("ppn_percent");
   const watchPPhPercent = watch("pph_percent");
@@ -943,13 +1131,18 @@ const SalesForm: React.FC<SalesFormProps> = ({
 
   const populateFormWithSale = (saleData: Sale) => {
     console.log("📝 Populating form with sale data:", saleData);
+    const promotionSnapshotExists = hasPersistedPromotionSnapshot(saleData);
+    // Persisted manual_discount_percent is always a rate. Reset the display
+    // mode so a previous modal session in "Rp" mode cannot reinterpret it as
+    // a nominal discount and send a different value back on update.
+    setDiscountType("percentage");
 
     const formValues: FormData = {
       customer_id: saleData.customer_id,
       sales_person_id: saleData.sales_person_id || undefined,
       project_id: saleData.project_id || undefined,
       invoice_type_id: saleData.invoice_type_id || undefined,
-      type: saleData.type || "INVOICE",
+      type: normalizeSaleDocumentType(saleData.type),
       date: saleData.date
         ? saleData.date.split("T")[0]
         : getLocalDateInputValue(),
@@ -959,7 +1152,10 @@ const SalesForm: React.FC<SalesFormProps> = ({
         : undefined,
       currency: saleData.currency || "IDR",
       exchange_rate: saleData.exchange_rate || 1,
-      discount_percent: saleData.discount_percent || 0,
+      discount_percent: resolveManualHeaderDiscountPercent(saleData),
+      // Do not prefill the selector from promotion_code: it is the immutable
+      // audit list of what applied, not necessarily what the operator chose.
+      promotion_code: saleData.promotion_selection_code?.trim() || "",
       // Legacy tax fields
       ppn_percent: saleData.ppn_percent || 0,
       pph_percent: saleData.pph_percent || 0,
@@ -1010,7 +1206,10 @@ const SalesForm: React.FC<SalesFormProps> = ({
               quantity: item.quantity || 1,
               unit_price: item.unit_price || 0,
               estimated_unit_cost: item.estimated_unit_cost || 0,
-              discount_percent: item.discount_percent || 0,
+              discount_percent: resolveManualItemDiscountPercent(
+                item,
+                promotionSnapshotExists,
+              ),
               taxable: item.taxable !== undefined ? item.taxable : true,
               revenue_account_id: item.revenue_account_id || undefined,
             }))
@@ -1040,12 +1239,17 @@ const SalesForm: React.FC<SalesFormProps> = ({
   };
 
   const resetForm = () => {
+    promotionPreviewRequestRef.current += 1;
+    setPromotionPreview(null);
+    setPromotionPreviewStatus("idle");
+    setDiscountType("percentage");
     reset({
-      type: "INVOICE",
+      type: DEFAULT_SALE_DOCUMENT_TYPE,
       date: getLocalDateInputValue(),
       currency: "IDR",
       exchange_rate: 1,
       discount_percent: 0,
+      promotion_code: "",
       // Legacy tax fields — use system configured rate
       ppn_percent: defaultTaxRate,
       pph_percent: 0,
@@ -1089,11 +1293,18 @@ const SalesForm: React.FC<SalesFormProps> = ({
     const product = products.find(
       (p) => p.id === parseInt(productId.toString()),
     );
-    if (product) {
+    if (product?.id) {
       setValue(`items.${index}.product_id`, product.id);
       setValue(`items.${index}.product_name`, product.name);
       setValue(`items.${index}.description`, product.name);
-      setValue(`items.${index}.unit_price`, product.price);
+      // Product master exposes the selling price as `sale_price`.  Using the
+      // legacy/non-existent `price` key silently produced an undefined value,
+      // which CurrencyInput then rendered as Rp0.
+      setValue(
+        `items.${index}.unit_price`,
+        Math.max(0, Number(product.sale_price ?? 0)),
+        { shouldDirty: true, shouldValidate: true },
+      );
       setValue(
         `items.${index}.estimated_unit_cost`,
         Number(product.cost_price || product.purchase_price || 0),
@@ -1214,14 +1425,8 @@ const SalesForm: React.FC<SalesFormProps> = ({
     };
   };
 
-  const calculateLineTotal = (item: any) => {
-    const quantity = Number(item?.quantity) || 0;
-    const unitPrice = Number(item?.unit_price) || 0;
-    const discountPercent = Number(item?.discount_percent) || 0;
-    const subtotal = quantity * unitPrice;
-    const discountAmount = subtotal * (discountPercent / 100);
-    return subtotal - discountAmount;
-  };
+  const calculateLineTotal = (item: FormData["items"][number]) =>
+    calculateManualLineTotal(item);
 
   const calculateSubtotal = () => {
     return watchItems.reduce((sum, item) => sum + calculateLineTotal(item), 0);
@@ -1248,17 +1453,214 @@ const SalesForm: React.FC<SalesFormProps> = ({
     }, 0);
   };
 
-  const calculateTotal = () => {
-    const subtotal = calculateSubtotal();
-    const discountPercent =
+  const getGlobalDiscountRate = (subtotal: number) => {
+    const discountValue = Math.max(0, Number(watchDiscountPercent) || 0);
+    if (discountType === "percentage") {
+      return Math.min(100, discountValue);
+    }
+    return subtotal > 0
+      ? (Math.min(discountValue, subtotal) / subtotal) * 100
+      : 0;
+  };
+
+  const currentPromotionPreviewInput = preparePromotionPreview(
+    watchItems || [],
+    Number(watchCustomerId) || 0,
+    watchDate,
+    getGlobalDiscountRate(calculateSubtotal()),
+    watchPromotionCode,
+  );
+  // Re-query when a manual document discount changes as well. Newer backend
+  // evaluators receive discount_percent; older ones safely ignore it.
+  const promotionPreviewRequestSignature = JSON.stringify({
+    payload: currentPromotionPreviewInput?.payload ?? null,
+    manualDiscount: {
+      type: discountType,
+      value: Math.max(0, Number(watchDiscountPercent) || 0),
+    },
+  });
+
+  useEffect(() => {
+    const requestID = ++promotionPreviewRequestRef.current;
+    let payload: SalesPromotionPreviewRequest | null = null;
+
+    try {
+      const parsed = JSON.parse(promotionPreviewRequestSignature) as {
+        payload?: SalesPromotionPreviewRequest | null;
+      };
+      payload = parsed.payload ?? null;
+    } catch {
+      payload = null;
+    }
+
+    if (!isOpen || isInvoiced || !payload) {
+      setPromotionPreview(null);
+      setPromotionPreviewStatus("idle");
+      return;
+    }
+
+    setPromotionPreview(null);
+    setPromotionPreviewStatus("loading");
+    const debounceTimer = window.setTimeout(() => {
+      void salesPromotionService
+        .preview(payload)
+        .then((preview) => {
+          if (requestID !== promotionPreviewRequestRef.current) return;
+          setPromotionPreview(preview);
+          setPromotionPreviewStatus("ready");
+        })
+        .catch((error) => {
+          if (requestID !== promotionPreviewRequestRef.current) return;
+          // Preview must never block a transaction. The server evaluates the
+          // promotion again when the draft is saved.
+          console.warn("Unable to preview sales promotion", error);
+          setPromotionPreview(null);
+          setPromotionPreviewStatus("error");
+        });
+    }, 350);
+
+    return () => window.clearTimeout(debounceTimer);
+  }, [
+    isInvoiced,
+    isOpen,
+    promotionPreviewRequestSignature,
+    promotionPreviewRequestRef,
+  ]);
+
+  const getPromotionLineDiscounts = () => {
+    const discounts = new Map<number, number>();
+    if (!promotionPreview || !currentPromotionPreviewInput) {
+      return discounts;
+    }
+
+    currentPromotionPreviewInput.sourceItems.forEach((sourceItem, requestIndex) => {
+      const line =
+        promotionPreview.line_discounts.find(
+          (candidate) => candidate.item_index === requestIndex,
+        ) ?? promotionPreview.line_discounts[requestIndex];
+      if (!line) return;
+
+      const discountAmount = Math.min(
+        sourceItem.lineAmount,
+        Math.max(0, Number(line.discount_amount) || 0),
+      );
+      if (discountAmount > 0) {
+        discounts.set(sourceItem.sourceIndex, roundMoney(discountAmount));
+      }
+    });
+
+    return discounts;
+  };
+
+  /**
+   * The preview result is read-only.  We translate it into temporary
+   * calculation inputs instead of writing promo values into react-hook-form,
+   * so manual discounts remain editable and the API stays authoritative.
+   */
+  const calculatePromotionAdjustedAmounts = () => {
+    const originalSubtotal = calculateSubtotal();
+    const lineDiscounts = getPromotionLineDiscounts();
+    const linePromotionDiscountAmount = roundMoney(
+      Array.from(lineDiscounts.values()).reduce(
+        (total, amount) => total + amount,
+        0,
+      ),
+    );
+    const lineAdjustedItems = watchItems.map((item, index) => {
+      const linePromotionDiscount = lineDiscounts.get(index) || 0;
+      if (linePromotionDiscount <= 0) return item;
+
+      const grossAmount = Math.max(0, Number(item.quantity) || 0) *
+        Math.max(0, Number(item.unit_price) || 0);
+      if (grossAmount <= 0) return item;
+
+      const remainingLineAmount = Math.max(
+        0,
+        calculateLineTotal(item) - linePromotionDiscount,
+      );
+      return {
+        ...item,
+        discount_percent: Math.min(
+          100,
+          Math.max(0, (1 - remainingLineAmount / grossAmount) * 100),
+        ),
+      };
+    });
+    const postLinePromotionSubtotal = roundMoney(
+      Math.max(0, originalSubtotal - linePromotionDiscountAmount),
+    );
+    const calculatedGlobalDiscountAmount = roundMoney(
       discountType === "percentage"
-        ? watchDiscountPercent
-        : subtotal > 0
-          ? (Math.min(watchDiscountPercent || 0, subtotal) / subtotal) * 100
-          : 0;
-    return calculateSalesAmounts({
-      items: watchItems,
-      discountPercent,
+        ? postLinePromotionSubtotal * (getGlobalDiscountRate(postLinePromotionSubtotal) / 100)
+        : Math.min(
+            Math.max(0, Number(watchDiscountPercent) || 0),
+            postLinePromotionSubtotal,
+          ),
+    );
+    const previewManualHeaderDiscountAmount =
+      promotionPreview?.manual_header_discount_amount;
+    const globalDiscountAmount =
+      previewManualHeaderDiscountAmount !== undefined
+        ? roundMoney(
+            Math.min(
+              postLinePromotionSubtotal,
+              Math.max(0, previewManualHeaderDiscountAmount),
+            ),
+          )
+        : calculatedGlobalDiscountAmount;
+
+    const previewTotalPromotionAmount = Math.max(
+      0,
+      Number(
+        promotionPreview?.total_promotion_discount_amount ??
+          promotionPreview?.total_discount_amount,
+      ) || 0,
+    );
+    const explicitHeaderPromotionAmount = Math.max(
+      0,
+      Number(
+        promotionPreview?.header_promotion_discount_amount ??
+          promotionPreview?.invoice_discount_amount,
+      ) || 0,
+    );
+    // Older endpoints only expose aggregate total_discount_amount. Any amount
+    // not already allocated to a line is safely treated as a header discount.
+    const unallocatedPromotionAmount = Math.max(
+      0,
+      previewTotalPromotionAmount -
+        linePromotionDiscountAmount -
+        explicitHeaderPromotionAmount,
+    );
+    const requestedHeaderPromotionAmount =
+      explicitHeaderPromotionAmount + unallocatedPromotionAmount;
+    const calculatedInvoicePromotionDiscountAmount = roundMoney(
+      Math.min(
+        requestedHeaderPromotionAmount,
+        Math.max(0, postLinePromotionSubtotal - globalDiscountAmount),
+      ),
+    );
+    const previewHeaderDiscountAmount = promotionPreview?.header_discount_amount;
+    const combinedHeaderDiscountAmount =
+      previewHeaderDiscountAmount !== undefined
+        ? roundMoney(
+            Math.min(
+              postLinePromotionSubtotal,
+              Math.max(0, previewHeaderDiscountAmount),
+            ),
+          )
+        : roundMoney(
+            globalDiscountAmount + calculatedInvoicePromotionDiscountAmount,
+          );
+    const invoicePromotionDiscountAmount = roundMoney(
+      Math.max(0, combinedHeaderDiscountAmount - globalDiscountAmount),
+    );
+    const combinedHeaderDiscountRate =
+      postLinePromotionSubtotal > 0
+        ? (combinedHeaderDiscountAmount / postLinePromotionSubtotal) * 100
+        : 0;
+    const amounts = calculateSalesAmounts({
+      items: lineAdjustedItems,
+      discountPercent: combinedHeaderDiscountRate,
       ppnRate: watchPPNRate ?? watchPPNPercent ?? defaultTaxRate,
       pph21Rate: watchPPh21Rate,
       pph23Rate: watchPPh23Rate,
@@ -1266,7 +1668,25 @@ const SalesForm: React.FC<SalesFormProps> = ({
       otherTaxDeductions: watchOtherTaxDeductions,
       shippingCost: watchShippingCost,
       shippingTaxable: watchShippingTaxable,
-    }).totalAmount;
+    });
+
+    return {
+      amounts,
+      originalSubtotal,
+      lineDiscounts,
+      linePromotionDiscountAmount,
+      invoicePromotionDiscountAmount,
+      globalDiscountAmount,
+      promotionDiscountAmount: roundMoney(
+        linePromotionDiscountAmount + invoicePromotionDiscountAmount,
+      ),
+    };
+  };
+
+  const promotionAdjustedAmounts = calculatePromotionAdjustedAmounts();
+
+  const calculateTotal = () => {
+    return promotionAdjustedAmounts.amounts.totalAmount;
   };
 
   const handleShippingTreatmentChange = (treatment: ShippingTreatment) => {
@@ -1382,14 +1802,13 @@ const SalesForm: React.FC<SalesFormProps> = ({
   };
 
   // Helper function to get field labels based on transaction type
-  const getDateFieldLabel = (type: string): string => {
+  const getDateFieldLabel = (type: SaleDocumentType): string => {
     switch (type) {
-      case "QUOTE":
       case "QUOTATION":
         return t("sales.form.quoteDate");
       case "INVOICE":
         return t("sales.form.invoiceDate");
-      case "SALES_ORDER":
+      case "ORDER":
         return t("sales.form.orderDate");
       default:
         return t("sales.form.transactionDate");
@@ -1721,6 +2140,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
               ? `${data.valid_until}T00:00:00Z`
               : undefined,
             discount_percent: normalizedDiscountPercent,
+            promotion_code: data.promotion_code?.trim() || undefined,
             ppn_percent: data.ppn_percent,
             pph_percent: data.pph_percent,
             pph_type: data.pph_type,
@@ -1789,6 +2209,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
           currency: data.currency,
           exchange_rate: data.exchange_rate,
           discount_percent: normalizedDiscountPercent,
+          promotion_code: data.promotion_code?.trim() || undefined,
           // Legacy tax fields
           ppn_percent: data.ppn_percent,
           pph_percent: data.pph_percent,
@@ -2026,9 +2447,6 @@ const SalesForm: React.FC<SalesFormProps> = ({
             onSubmit={handleSubmit(onSubmit)}
             style={{ height: "100%", display: "flex", flexDirection: "column" }}
           >
-            {/* Hidden type field with default value */}
-            <input type="hidden" {...register("type")} value="INVOICE" />
-
             <ModalBody
               ref={modalBodyRef}
               flex="1"
@@ -2095,15 +2513,14 @@ const SalesForm: React.FC<SalesFormProps> = ({
                 )}
 
                 {/* Basic Information */}
-                {/* Partial Edit Warning for Invoiced Sales */}
+                {/* Lock notice for confirmed and posted sales */}
                 {isInvoiced && (
                   <Alert status="info" borderRadius="md" mb={4}>
                     <AlertIcon />
                     <AlertDescription fontSize="sm">
-                      ⚠️ Penjualan sudah difakturkan. Hanya field non-finansial
-                      yang bisa diedit (jatuh tempo, payment terms, catatan,
-                      alamat). Item, customer, diskon, dan pajak tidak bisa
-                      diubah.
+                      {sale?.status === "CONFIRMED"
+                        ? "⚠️ Penjualan sudah dikonfirmasi. Nilai komersial (item, customer, diskon, dan pajak) dikunci sebelum invoice dibuat."
+                        : "⚠️ Penjualan sudah difakturkan. Hanya field non-finansial yang bisa diedit (jatuh tempo, payment terms, catatan, alamat). Item, customer, diskon, dan pajak tidak bisa diubah."}
                     </AlertDescription>
                   </Alert>
                 )}
@@ -2113,7 +2530,35 @@ const SalesForm: React.FC<SalesFormProps> = ({
                     📋 {t("sales.form.basicInfo")}
                   </Heading>
                   <VStack spacing={4}>
-                    <HStack w="full" spacing={4} align="flex-start">
+                    <SimpleGrid
+                      w="full"
+                      columns={{ base: 1, md: 2, xl: 4 }}
+                      spacing={4}
+                    >
+                      <FormControl isRequired isInvalid={!!errors.type}>
+                        <FormLabel>{t("sales.form.documentType")}</FormLabel>
+                        <Select
+                          {...register("type", {
+                            required: t("validation.required"),
+                          })}
+                          bg={inputBg}
+                          _focus={{ bg: inputFocusBg }}
+                          isDisabled={Boolean(sale)}
+                        >
+                          <option value="QUOTATION">
+                            {t("sales.form.quotation")}
+                          </option>
+                          <option value="ORDER">{t("sales.salesOrder")}</option>
+                          <option value="INVOICE">{t("sales.invoice")}</option>
+                        </Select>
+                        <FormErrorMessage>{errors.type?.message}</FormErrorMessage>
+                        <FormHelperText color={textColor}>
+                          {sale
+                            ? "Tipe dokumen tidak dapat diubah setelah dibuat."
+                            : t("sales.tooltips.invoiceType")}
+                        </FormHelperText>
+                      </FormControl>
+
                       <FormControl isRequired isInvalid={!!errors.customer_id}>
                         <FormLabel>{t("sales.customer")}</FormLabel>
                         <Select
@@ -2232,14 +2677,23 @@ const SalesForm: React.FC<SalesFormProps> = ({
                           {t("sales.tooltips.invoiceType")}
                         </FormHelperText>
                       </FormControl>
-                    </HStack>
+                    </SimpleGrid>
 
                     {/* Display Invoice Number when editing */}
                     {sale && (
                       <FormControl isReadOnly>
-                        <FormLabel>{t("sales.form.invoiceNumber")}</FormLabel>
+                        <FormLabel>
+                          {sale.invoice_number
+                            ? t("sales.form.invoiceNumber")
+                            : t("sales.form.code")}
+                        </FormLabel>
                         <Input
-                          value={sale.invoice_number || sale.code || "-"}
+                          value={
+                            sale.invoice_number ||
+                            sale.quotation_number ||
+                            sale.code ||
+                            "-"
+                          }
                           bg={inputBg}
                           isDisabled
                           fontWeight="bold"
@@ -2881,15 +3335,36 @@ const SalesForm: React.FC<SalesFormProps> = ({
                               </FormControl>
                             </Td>
                             <Td minW="150px">
-                              <Text
-                                fontSize="sm"
-                                fontWeight="medium"
-                                color={successTextColor}
-                              >
-                                {salesService.formatCurrency(
-                                  calculateLineTotal(watchItems[index] || {}),
-                                )}
-                              </Text>
+                              {(() => {
+                                const linePromotionDiscount =
+                                  promotionAdjustedAmounts.lineDiscounts.get(
+                                    index,
+                                  ) || 0;
+                                const lineTotal = Math.max(
+                                  0,
+                                  calculateLineTotal(watchItems[index]) -
+                                    linePromotionDiscount,
+                                );
+                                return (
+                                  <VStack spacing={0} align="flex-start">
+                                    <Text
+                                      fontSize="sm"
+                                      fontWeight="medium"
+                                      color={successTextColor}
+                                    >
+                                      {salesService.formatCurrency(lineTotal)}
+                                    </Text>
+                                    {linePromotionDiscount > 0 && (
+                                      <Text fontSize="xs" color="red.500">
+                                        {t("sales.form.promotion.itemApplied")}: -
+                                        {salesService.formatCurrency(
+                                          linePromotionDiscount,
+                                        )}
+                                      </Text>
+                                    )}
+                                  </VStack>
+                                );
+                              })()}
                             </Td>
                             <Td minW="70px">
                               <IconButton
@@ -2920,6 +3395,109 @@ const SalesForm: React.FC<SalesFormProps> = ({
                   </CardHeader>
                   <CardBody pt={0}>
                     <VStack spacing={4} align="stretch">
+                      <FormControl>
+                        <FormLabel>{t("sales.form.promotion.code")}</FormLabel>
+                        <Input
+                          {...register("promotion_code")}
+                          {...baseFieldStyles}
+                          size="sm"
+                          placeholder="Contoh: PROMO-SKU-5JT"
+                          textTransform="uppercase"
+                          isDisabled={isInvoiced}
+                        />
+                        <FormHelperText fontSize="xs" color={textColor}>
+                          {t("sales.form.promotion.codeHelper")}
+                        </FormHelperText>
+                      </FormControl>
+
+                      {promotionPreviewStatus === "loading" && (
+                        <HStack spacing={2} px={1} color={textColor}>
+                          <Text fontSize="xs">
+                            {t("sales.form.promotion.previewing")}
+                          </Text>
+                        </HStack>
+                      )}
+
+                      {promotionPreviewStatus === "ready" &&
+                        promotionPreview &&
+                        promotionAdjustedAmounts.promotionDiscountAmount > 0 && (
+                          <Box
+                            p={3}
+                            bg={promotionPreviewBg}
+                            borderRadius="md"
+                            borderWidth="1px"
+                            borderColor={promotionPreviewBorder}
+                          >
+                            <HStack justify="space-between" mb={2}>
+                              <Text fontSize="sm" fontWeight="semibold">
+                                {t("sales.form.promotion.applied")}
+                              </Text>
+                              <Badge colorScheme="purple">
+                                {promotionPreview.applications.length}
+                              </Badge>
+                            </HStack>
+                            <VStack spacing={2} align="stretch">
+                              {promotionPreview.applications.map(
+                                (application, index) => (
+                                  <HStack
+                                    key={`${application.promotion_id}-${application.product_id ?? "invoice"}-${index}`}
+                                    justify="space-between"
+                                    align="flex-start"
+                                    spacing={3}
+                                  >
+                                    <Box>
+                                      <Text fontSize="xs" fontWeight="medium">
+                                        {application.promotion_name ||
+                                          application.promotion_code ||
+                                          t("sales.form.promotion.applied")}
+                                      </Text>
+                                      {(application.discount_display ||
+                                        application.promotion_code) && (
+                                        <Text fontSize="xs" color={textColor}>
+                                          {[
+                                            application.promotion_code,
+                                            application.discount_display,
+                                          ]
+                                            .filter(Boolean)
+                                            .join(" • ")}
+                                        </Text>
+                                      )}
+                                    </Box>
+                                    <Text
+                                      fontSize="xs"
+                                      color="red.500"
+                                      fontWeight="semibold"
+                                      whiteSpace="nowrap"
+                                    >
+                                      -
+                                      {salesService.formatCurrency(
+                                        application.discount_amount,
+                                      )}
+                                    </Text>
+                                  </HStack>
+                                ),
+                              )}
+                            </VStack>
+                            <Text mt={2} fontSize="xs" color={textColor}>
+                              {t("sales.form.promotion.serverCalculated")}
+                            </Text>
+                          </Box>
+                        )}
+
+                      {promotionPreviewStatus === "ready" &&
+                        promotionPreview &&
+                        promotionAdjustedAmounts.promotionDiscountAmount <= 0 && (
+                          <Text px={1} fontSize="xs" color={textColor}>
+                            {t("sales.form.promotion.noneEligible")}
+                          </Text>
+                        )}
+
+                      {promotionPreviewStatus === "error" && (
+                        <Text px={1} fontSize="xs" color="orange.500">
+                          {t("sales.form.promotion.previewUnavailable")}
+                        </Text>
+                      )}
+
                       {/* Global Discount */}
                       <FormControl>
                         <FormLabel>
@@ -3252,31 +3830,17 @@ const SalesForm: React.FC<SalesFormProps> = ({
                               Tax Summary:
                             </Text>
                             {(() => {
-                              const subtotal = calculateSubtotal();
+                              const {
+                                amounts,
+                                originalSubtotal: subtotal,
+                                globalDiscountAmount,
+                                linePromotionDiscountAmount,
+                                invoicePromotionDiscountAmount,
+                              } = promotionAdjustedAmounts;
                               const ppnRate =
                                 watchPPNRate ??
                                 watchPPNPercent ??
                                 defaultTaxRate;
-                              const discountPercent =
-                                discountType === "percentage"
-                                  ? watchDiscountPercent
-                                  : subtotal > 0
-                                    ? (Math.min(watchDiscountPercent || 0, subtotal) /
-                                        subtotal) *
-                                      100
-                                    : 0;
-                              const amounts = calculateSalesAmounts({
-                                items: watchItems,
-                                discountPercent,
-                                ppnRate,
-                                pph21Rate: watchPPh21Rate,
-                                pph23Rate: watchPPh23Rate,
-                                otherTaxAdditions: watchOtherTaxAdditions,
-                                otherTaxDeductions: watchOtherTaxDeductions,
-                                shippingCost: watchShippingCost,
-                                shippingTaxable: watchShippingTaxable,
-                              });
-                              const discountAmount = amounts.discountAmount;
                               const afterDiscount = amounts.netBeforeTax;
                               const ppnAmount = amounts.ppnAmount;
                               const otherAdditions = watchOtherTaxAdditions || 0;
@@ -3306,7 +3870,20 @@ const SalesForm: React.FC<SalesFormProps> = ({
                                       {salesService.formatCurrency(subtotal)}
                                     </Text>
                                   </HStack>
-                                  {discountAmount > 0 && (
+                                  {linePromotionDiscountAmount > 0 && (
+                                    <HStack justify="space-between" w="full">
+                                      <Text color={textColor}>
+                                        {t("sales.form.promotion.lineDiscount")}:
+                                      </Text>
+                                      <Text color="red.500">
+                                        -
+                                        {salesService.formatCurrency(
+                                          linePromotionDiscountAmount,
+                                        )}
+                                      </Text>
+                                    </HStack>
+                                  )}
+                                  {globalDiscountAmount > 0 && (
                                     <HStack justify="space-between" w="full">
                                       <Text color={textColor}>
                                         Global Discount:
@@ -3314,7 +3891,20 @@ const SalesForm: React.FC<SalesFormProps> = ({
                                       <Text color="red.500">
                                         -
                                         {salesService.formatCurrency(
-                                          discountAmount,
+                                          globalDiscountAmount,
+                                        )}
+                                      </Text>
+                                    </HStack>
+                                  )}
+                                  {invoicePromotionDiscountAmount > 0 && (
+                                    <HStack justify="space-between" w="full">
+                                      <Text color={textColor}>
+                                        {t("sales.form.promotion.invoiceDiscount")}:
+                                      </Text>
+                                      <Text color="red.500">
+                                        -
+                                        {salesService.formatCurrency(
+                                          invoicePromotionDiscountAmount,
                                         )}
                                       </Text>
                                     </HStack>

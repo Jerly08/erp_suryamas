@@ -34,6 +34,7 @@ import {
   FiBriefcase,
   FiClipboard,
   FiChevronsLeft,
+  FiTag,
 } from "react-icons/fi";
 import { useAuth } from "@/contexts/AuthContext";
 import { normalizeRole } from "@/utils/roles";
@@ -167,6 +168,17 @@ const getMenuGroups = (t, companyType) => {
           name: ctLabel("sales", "navigation.sales"),
           icon: FiDollarSign,
           href: "/sales",
+          module: "sales",
+          permission: "view",
+          roles: ["ADMIN", "FINANCE", "DIRECTOR", "EMPLOYEE"],
+        },
+        {
+          name: "Sales Promotion",
+          icon: FiTag,
+          href: "/sales-promotions",
+          // Sales Promotion is configured independently, but currently uses
+          // the established sales permission while the backend does not expose
+          // a dedicated promotion permission module yet.
           module: "sales",
           permission: "view",
           roles: ["ADMIN", "FINANCE", "DIRECTOR", "EMPLOYEE"],

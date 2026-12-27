@@ -604,7 +604,7 @@ const ProductCatalog: React.FC = () => {
           <Table variant="simple">
             <Thead bg={tableHeadBg}>
               <Tr>
-                <Th color={mutedTextColor} borderColor={borderColor}>{t('products.table.productId')}</Th>
+                <Th color={mutedTextColor} borderColor={borderColor}>{t('products.productCode')}</Th>
                 <Th color={mutedTextColor} borderColor={borderColor}>{t('products.table.name')}</Th>
                 <Th color={mutedTextColor} borderColor={borderColor}>{t('products.table.category')}</Th>
                 {hasInventory && <Th color={mutedTextColor} borderColor={borderColor}>{t('products.table.warehouseLocation')}</Th>}

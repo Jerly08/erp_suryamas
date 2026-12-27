@@ -77,17 +77,33 @@ func NewProductController(db *gorm.DB, stockMonitoringService *services.StockMon
 	}
 }
 
+// applyProductSearchFilter keeps product lookup case-insensitive while allowing
+// users to find a product by any of the identifiers displayed in the catalog.
+// Product ID remains an internal relation key; business users search by name,
+// product code, SKU, or description instead.
+func applyProductSearchFilter(query *gorm.DB, search string) *gorm.DB {
+	search = strings.TrimSpace(search)
+	if search == "" {
+		return query
+	}
+
+	searchLike := "%" + strings.ToLower(search) + "%"
+	return query.Where(
+		"LOWER(products.name) LIKE ? OR LOWER(products.code) LIKE ? OR LOWER(products.sku) LIKE ? OR LOWER(products.description) LIKE ?",
+		searchLike,
+		searchLike,
+		searchLike,
+		searchLike,
+	)
+}
+
 func (pc *ProductController) GetProducts(c *gin.Context) {
 	var products []models.Product
 
 	query := pc.DB.Model(&models.Product{}).Preload("Category").Preload("WarehouseLocation")
 
 	// Add search functionality
-	if search := c.Query("search"); search != "" {
-		searchLike := "%" + search + "%"
-		query = query.Where("products.name ILIKE ? OR products.code ILIKE ? OR products.description ILIKE ?",
-			searchLike, searchLike, searchLike)
-	}
+	query = applyProductSearchFilter(query, c.Query("search"))
 
 	// Add category filter
 	if categoryID := c.Query("category"); categoryID != "" {

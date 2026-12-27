@@ -2,7 +2,6 @@
 
 import React from 'react';
 import { useAuth } from '@/contexts/AuthContext';
-import { useTheme } from '@/contexts/SimpleThemeContext';
 import { useTranslation } from '@/hooks/useTranslation';
 import SimpleThemeToggle from '@/components/common/SimpleThemeToggle';
 import UnifiedNotifications from '@/components/notification/UnifiedNotifications';
@@ -24,7 +23,6 @@ import {
   MenuItem,
   Button,
   Tooltip,
-  useColorMode,
   useColorModeValue,
 } from '@chakra-ui/react';
 import { FiMenu, FiChevronDown, FiChevronsRight, FiLogOut } from 'react-icons/fi';
@@ -43,9 +41,7 @@ const SimpleNavbar: React.FC<SimpleNavbarProps> = ({
   isSidebarCollapsed = false,
 }) => {
   const { user, logout } = useAuth();
-  const { theme } = useTheme();
   const { t } = useTranslation();
-  const { colorMode, setColorMode } = useColorMode();
   const { companyName, logoUrl, logoScale } = useBranding();
   const displayName = getUserDisplayName(user, { fallback: 'User', allowRoleFallback: false });
   const roleLabel = formatRoleForApproval(user?.role);
@@ -55,13 +51,6 @@ const SimpleNavbar: React.FC<SimpleNavbarProps> = ({
   const borderColor = useColorModeValue('gray.200', 'var(--border-color)');
   const textColor = useColorModeValue('gray.800', 'var(--text-primary)');
   const subtextColor = useColorModeValue('gray.500', 'var(--text-secondary)');
-
-  // Sync Chakra UI color mode with our custom theme
-  React.useEffect(() => {
-    if (colorMode !== theme) {
-      setColorMode(theme);
-    }
-  }, [theme, colorMode, setColorMode]);
 
   return (
     <Flex

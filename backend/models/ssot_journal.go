@@ -200,7 +200,11 @@ const (
 
 // SSOT Constants for source types
 const (
-	SSOTSourceTypeSale                = "SALE"
+	SSOTSourceTypeSale = "SALE"
+	// SSOTSourceTypeSalesCreditNote is the audit source for a posted customer
+	// credit note. It is deliberately distinct from SALE so the original invoice
+	// journal remains immutable and reporting can trace its correction.
+	SSOTSourceTypeSalesCreditNote     = "SALES_CREDIT_NOTE"
 	SSOTSourceTypePurchase            = "PURCHASE"
 	SSOTSourceTypePurchasePPhPayment  = "PURCHASE_PPH_PAYMENT"
 	SSOTSourceTypePayment             = "PAYMENT"

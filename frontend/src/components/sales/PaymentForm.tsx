@@ -136,7 +136,9 @@ const PaymentForm: React.FC<PaymentFormProps> = ({
   const hasOutstandingAmount = !!sale && (sale.outstanding_amount || 0) > 0;
   const canReceivePayment =
     hasOutstandingAmount &&
-    (sale?.status === "INVOICED" || sale?.status === "OVERDUE");
+    (sale?.status === "INVOICED" ||
+      sale?.status === "OVERDUE" ||
+      sale?.status === "PARTIALLY_PAID");
   const paymentBlockedMessage =
     sale && !hasOutstandingAmount
       ? t("sales.detail.paymentNoOutstanding")

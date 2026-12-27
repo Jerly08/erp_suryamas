@@ -85,6 +85,7 @@ func (pvm *PeriodValidationMiddleware) ValidateTransactionPeriod() gin.HandlerFu
 		dateFields := []string{
 			"entry_date",       // Journal entries
 			"sale_date",        // Sales
+			"return_date",      // Sales return / credit note
 			"purchase_date",    // Purchases
 			"payment_date",     // Payments
 			"posting_date",     // Explicit posting date

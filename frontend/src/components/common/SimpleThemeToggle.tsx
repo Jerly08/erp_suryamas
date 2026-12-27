@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useTheme } from '@/contexts/SimpleThemeContext';
-import { useColorMode } from '@chakra-ui/react';
+import { useTranslation } from '@/hooks/useTranslation';
 
 interface SimpleThemeToggleProps {
   className?: string;
@@ -10,14 +10,15 @@ interface SimpleThemeToggleProps {
 
 const SimpleThemeToggle: React.FC<SimpleThemeToggleProps> = ({ className = '' }) => {
   const { theme, toggleTheme, mounted } = useTheme();
-  const { setColorMode } = useColorMode();
+  const { t } = useTranslation();
 
   const handleToggle = () => {
     toggleTheme();
-    // Sync with Chakra UI color mode
-    const newTheme = theme === 'light' ? 'dark' : 'light';
-    setColorMode(newTheme);
   };
+
+  const toggleLabel = theme === 'dark'
+    ? t('common.theme.switchToLight')
+    : t('common.theme.switchToDark');
 
   if (!mounted) {
     return (
@@ -34,8 +35,8 @@ const SimpleThemeToggle: React.FC<SimpleThemeToggleProps> = ({ className = '' })
     <button
       onClick={handleToggle}
       className={`btn btn-ghost theme-toggle-icon ${className}`}
-      title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-      aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+      title={toggleLabel}
+      aria-label={toggleLabel}
     >
       {theme === 'dark' ? '🌞' : '🌙'}
     </button>

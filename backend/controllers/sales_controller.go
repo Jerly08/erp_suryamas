@@ -42,6 +42,18 @@ func mapSaleWriteError(err error) (int, string, map[string]string, map[string]in
 		return http.StatusNotFound, "Customer not found", nil, nil, true
 	case strings.Contains(lowerErrorMsg, "sale not found"):
 		return http.StatusNotFound, "Sale not found", nil, nil, true
+	case strings.Contains(lowerErrorMsg, "tidak dapat dibatalkan"),
+		strings.Contains(lowerErrorMsg, "cannot be cancelled"),
+		strings.Contains(lowerErrorMsg, "siklus finansial"),
+		strings.Contains(lowerErrorMsg, "invoice aktif"),
+		strings.Contains(lowerErrorMsg, "active invoice"),
+		strings.Contains(lowerErrorMsg, "active child invoice"):
+		// A posted sale, or an order which already produced an active invoice,
+		// must be corrected through the controlled financial workflow. This is a
+		// client action/state conflict, not an unexpected server failure.
+		return http.StatusBadRequest, "Pembatalan penjualan tidak diizinkan", nil, map[string]interface{}{
+			"details": errorMsg,
+		}, true
 	case strings.Contains(lowerErrorMsg, "revenue account"),
 		strings.Contains(lowerErrorMsg, "akun coa"),
 		strings.Contains(lowerErrorMsg, "coa pendapatan"),
@@ -146,6 +158,7 @@ func NewSalesController(
 // @Param page query int false "Page number" default(1)
 // @Param limit query int false "Items per page" default(10)
 // @Param status query string false "Sales status filter"
+// @Param type query string false "Sales document type filter (QUOTATION, ORDER, INVOICE)"
 // @Param customer_id query string false "Customer ID filter"
 // @Param project_id query string false "Project ID filter"
 // @Param start_date query string false "Start date filter (YYYY-MM-DD)"
@@ -178,6 +191,7 @@ func (sc *SalesController) GetSales(c *gin.Context) {
 
 	// Get filter parameters
 	status := c.Query("status")
+	documentType := strings.ToUpper(strings.TrimSpace(c.Query("type")))
 	customerID := c.Query("customer_id")
 	projectID := c.Query("project_id")
 	startDate := c.Query("start_date")
@@ -186,6 +200,7 @@ func (sc *SalesController) GetSales(c *gin.Context) {
 
 	filter := models.SalesFilter{
 		Status:     status,
+		Type:       documentType,
 		CustomerID: customerID,
 		ProjectID:  projectID,
 		StartDate:  startDate,
@@ -195,8 +210,8 @@ func (sc *SalesController) GetSales(c *gin.Context) {
 		Limit:      limit,
 	}
 
-	log.Printf("🔍 Fetching sales with filters: page=%d, limit=%d, status=%s, customer_id=%s, project_id=%s",
-		page, limit, status, customerID, projectID)
+	log.Printf("🔍 Fetching sales with filters: page=%d, limit=%d, status=%s, type=%s, customer_id=%s, project_id=%s",
+		page, limit, status, documentType, customerID, projectID)
 
 	result, err := sc.salesServiceV2.GetSales(filter)
 	if err != nil {
@@ -446,9 +461,12 @@ func (sc *SalesController) DeleteSale(c *gin.Context) {
 		return
 	}
 
-	// For V2, we'll delete the sale directly (role checks can be re-enabled if needed)
+	// DeleteSale is a backwards-compatible cancellation endpoint. The service
+	// preserves posted accounting records, so business-rule conflicts must keep
+	// the same client-safe response shape as POST /cancel.
 	if err := sc.salesServiceV2.DeleteSale(uint(id)); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		log.Printf("❌ Failed to cancel sale %d via delete endpoint: %v", id, err)
+		sendSaleWriteError(c, err)
 		return
 	}
 
@@ -618,10 +636,20 @@ func (sc *SalesController) CancelSale(c *gin.Context) {
 	}
 	c.ShouldBindJSON(&request)
 
-	userID := c.MustGet("user_id").(uint)
+	userIDInterface, exists := c.Get("user_id")
+	if !exists {
+		utils.SendUnauthorized(c, "User authentication required")
+		return
+	}
+	userID, ok := userIDInterface.(uint)
+	if !ok {
+		utils.SendUnauthorized(c, "Invalid user authentication")
+		return
+	}
 
 	if err := sc.salesServiceV2.CancelSale(uint(id), request.Reason, userID); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		log.Printf("❌ Failed to cancel sale %d: %v", id, err)
+		sendSaleWriteError(c, err)
 		return
 	}
 
@@ -952,7 +980,9 @@ func (sc *SalesController) CreateIntegratedPayment(c *gin.Context) {
 	}
 
 	// Validate sale status
-	if sale.Status != models.SaleStatusInvoiced && sale.Status != models.SaleStatusOverdue {
+	if sale.Status != models.SaleStatusInvoiced &&
+		sale.Status != models.SaleStatusOverdue &&
+		sale.Status != models.SaleStatusPartiallyPaid {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":     false,
 			"status":      "error",
@@ -1105,7 +1135,7 @@ func (sc *SalesController) GetSaleForPayment(c *gin.Context) {
 		"status":                 sale.Status,
 		"date":                   sale.Date.Format("2006-01-02"),
 		"due_date":               sale.DueDate.Format("2006-01-02"),
-		"can_receive_payment":    sale.Status == models.SaleStatusInvoiced || sale.Status == models.SaleStatusOverdue,
+		"can_receive_payment":    sale.Status == models.SaleStatusInvoiced || sale.Status == models.SaleStatusOverdue || sale.Status == models.SaleStatusPartiallyPaid,
 		"payment_url_suggestion": fmt.Sprintf("/api/sales/%d/integrated-payment", sale.ID),
 	}
 
@@ -1114,32 +1144,127 @@ func (sc *SalesController) GetSaleForPayment(c *gin.Context) {
 
 // Sales Returns
 
-// CreateSaleReturn creates a return for a sale
-func (sc *SalesController) CreateSaleReturn(c *gin.Context) {
-	_, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid sale ID"})
-		return
-	}
-
-	var request models.SaleReturnRequest
-	if err := c.ShouldBindJSON(&request); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	_ = c.MustGet("user_id").(uint)
-
-	// Not implemented in V2 service yet
-	c.JSON(http.StatusNotImplemented, gin.H{"error": "Sale returns are not implemented in this build"})
+// creditNoteCreatePayload accepts both ISO timestamps and the date-only form
+// used by the Sales screen.  The persisted request remains strongly typed so
+// the service always receives an accounting date.
+type creditNoteCreatePayload struct {
+	SaleID      uint                           `json:"sale_id"`
+	ReturnDate  string                         `json:"return_date" binding:"required"`
+	Type        string                         `json:"type"`
+	Reason      string                         `json:"reason" binding:"required"`
+	Notes       string                         `json:"notes"`
+	ReturnItems []models.SaleReturnItemRequest `json:"return_items" binding:"required,min=1"`
 }
 
-// GetSaleReturns gets all returns
-func (sc *SalesController) GetSaleReturns(c *gin.Context) {
-	_, _ = strconv.Atoi(c.DefaultQuery("page", "1"))
-	_, _ = strconv.Atoi(c.DefaultQuery("limit", "10"))
+func parseCreditNoteDate(raw string) (time.Time, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return time.Time{}, fmt.Errorf("tanggal credit note wajib diisi")
+	}
+	if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+		return parsed, nil
+	}
+	if parsed, err := time.ParseInLocation("2006-01-02", value, utils.JakartaTZ); err == nil {
+		return parsed, nil
+	}
+	return time.Time{}, fmt.Errorf("format tanggal credit note harus YYYY-MM-DD atau ISO-8601")
+}
 
-	c.JSON(http.StatusNotImplemented, gin.H{"error": "GetSaleReturns is not implemented in this build"})
+func sendSaleReturnError(c *gin.Context, err error) {
+	if err == nil {
+		return
+	}
+
+	message := strings.TrimSpace(err.Error())
+	lowerMessage := strings.ToLower(message)
+	if strings.Contains(lowerMessage, "sale not found") {
+		utils.SendNotFound(c, "Invoice tidak ditemukan")
+		return
+	}
+	if strings.Contains(lowerMessage, "failed to") ||
+		strings.Contains(lowerMessage, "service is not initialized") ||
+		strings.Contains(lowerMessage, "database") {
+		utils.SendInternalError(c, "Gagal memproses credit note", message)
+		return
+	}
+
+	// Validation, lifecycle, balance, stock and configuration checks are all
+	// deliberate business rules. They must be visible to the user as a 400,
+	// never disguised as an internal server failure.
+	utils.SendBusinessRuleError(c, "Credit note tidak dapat diproses", map[string]interface{}{
+		"details": message,
+	})
+}
+
+// CreateSaleReturn creates and immediately posts a controlled sales credit
+// note. Cash refunds deliberately use a separate finance workflow.
+func (sc *SalesController) CreateSaleReturn(c *gin.Context) {
+	saleID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		utils.SendValidationError(c, "ID invoice tidak valid", map[string]string{
+			"id": "ID invoice harus berupa angka positif",
+		})
+		return
+	}
+
+	var payload creditNoteCreatePayload
+	if err := c.ShouldBindJSON(&payload); err != nil {
+		utils.SendValidationError(c, "Data credit note tidak valid", utils.FormatValidationError(err))
+		return
+	}
+
+	returnDate, err := parseCreditNoteDate(payload.ReturnDate)
+	if err != nil {
+		utils.SendValidationError(c, "Data credit note tidak valid", map[string]string{
+			"return_date": err.Error(),
+		})
+		return
+	}
+	userID := c.GetUint("user_id")
+	if userID == 0 {
+		utils.SendUnauthorized(c, "Sesi pengguna tidak valid untuk menyetujui credit note")
+		return
+	}
+
+	created, err := sc.salesServiceV2.CreateSaleReturn(uint(saleID), models.SaleReturnRequest{
+		SaleID:      payload.SaleID,
+		ReturnDate:  returnDate,
+		Type:        payload.Type,
+		Reason:      payload.Reason,
+		Notes:       payload.Notes,
+		ReturnItems: payload.ReturnItems,
+	}, userID)
+	if err != nil {
+		sendSaleReturnError(c, err)
+		return
+	}
+
+	utils.SendCreated(c, "Credit note berhasil diposting", created)
+}
+
+// GetSaleReturns gets all issued returns / credit notes.
+func (sc *SalesController) GetSaleReturns(c *gin.Context) {
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page < 1 {
+		utils.SendValidationError(c, "Parameter halaman tidak valid", map[string]string{
+			"page": "page harus berupa angka positif",
+		})
+		return
+	}
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	if err != nil || limit < 1 || limit > 100 {
+		utils.SendValidationError(c, "Parameter limit tidak valid", map[string]string{
+			"limit": "limit harus antara 1 dan 100",
+		})
+		return
+	}
+
+	returns, total, err := sc.salesServiceV2.GetSaleReturns(page, limit)
+	if err != nil {
+		utils.SendInternalError(c, "Gagal memuat credit note", err.Error())
+		return
+	}
+	utils.SendPaginatedSuccess(c, "Daftar credit note berhasil dimuat", returns, page, limit, total)
 }
 
 // Reporting and Analytics
@@ -1149,6 +1274,7 @@ func (sc *SalesController) GetSalesSummary(c *gin.Context) {
 	log.Printf("📊 Getting sales summary with filters")
 
 	status := c.Query("status")
+	documentType := strings.ToUpper(strings.TrimSpace(c.Query("type")))
 	customerID := c.Query("customer_id")
 	projectID := c.Query("project_id")
 	startDateStr := c.Query("start_date")
@@ -1176,6 +1302,7 @@ func (sc *SalesController) GetSalesSummary(c *gin.Context) {
 
 	filter := models.SalesFilter{
 		Status:     status,
+		Type:       documentType,
 		CustomerID: customerID,
 		ProjectID:  projectID,
 		StartDate:  startDateStr,
@@ -1183,8 +1310,8 @@ func (sc *SalesController) GetSalesSummary(c *gin.Context) {
 		Search:     search,
 	}
 
-	log.Printf("📅 Summary filters: status=%s, customer=%s, project=%s, start=%s, end=%s, search=%s",
-		filter.Status, filter.CustomerID, filter.ProjectID, filter.StartDate, filter.EndDate, filter.Search)
+	log.Printf("📅 Summary filters: status=%s, type=%s, customer=%s, project=%s, start=%s, end=%s, search=%s",
+		filter.Status, filter.Type, filter.CustomerID, filter.ProjectID, filter.StartDate, filter.EndDate, filter.Search)
 
 	// Get summary from service
 	summary, err := sc.salesServiceV2.GetSalesSummary(filter)
@@ -1333,6 +1460,7 @@ func (sc *SalesController) ExportSalesReportPDF(c *gin.Context) {
 	startDate := c.Query("start_date")
 	endDate := c.Query("end_date")
 	status := c.Query("status")
+	documentType := strings.ToUpper(strings.TrimSpace(c.Query("type")))
 	customerID := c.Query("customer_id")
 	projectID := c.Query("project_id")
 	search := c.Query("search")
@@ -1350,6 +1478,7 @@ func (sc *SalesController) ExportSalesReportPDF(c *gin.Context) {
 		StartDate:  startDate,
 		EndDate:    endDate,
 		Status:     status,
+		Type:       documentType,
 		CustomerID: customerID,
 		ProjectID:  projectID,
 		Search:     search,
@@ -1388,6 +1517,7 @@ func (sc *SalesController) ExportSalesReportCSV(c *gin.Context) {
 
 	// Collect sales data via service
 	status := c.Query("status")
+	documentType := strings.ToUpper(strings.TrimSpace(c.Query("type")))
 	customerID := c.Query("customer_id")
 	projectID := c.Query("project_id")
 	search := c.Query("search")
@@ -1395,6 +1525,7 @@ func (sc *SalesController) ExportSalesReportCSV(c *gin.Context) {
 		StartDate:  startDate,
 		EndDate:    endDate,
 		Status:     status,
+		Type:       documentType,
 		CustomerID: customerID,
 		ProjectID:  projectID,
 		Search:     search,

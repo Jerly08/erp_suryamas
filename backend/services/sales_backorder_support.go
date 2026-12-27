@@ -385,7 +385,11 @@ func (s *PurchaseService) settleBackordersForApprovedPurchase(purchase *models.P
 				Joins("JOIN sales ON sales.id = sale_items.sale_id").
 				Preload("Sale").
 				Where("sale_items.product_id = ? AND sale_items.backorder_quantity > 0 AND sale_items.deleted_at IS NULL", product.ID).
-				Where("sales.status IN ? AND sales.deleted_at IS NULL", trackedSalesBackorderStatuses).
+				// Fulfilment and COGS backorders belong to the financial invoice,
+				// not to its completed Sales Order source document. Empty legacy
+				// types are treated as invoices for backward compatibility.
+				Where("COALESCE(NULLIF(sales.type, ''), ?) = ? AND sales.status IN ? AND sales.deleted_at IS NULL",
+					models.SaleTypeInvoice, models.SaleTypeInvoice, trackedSalesBackorderStatuses).
 				Order("sales.date ASC, sales.id ASC, sale_items.id ASC").
 				Find(&saleItems).Error; err != nil {
 				return fmt.Errorf("failed to load open sale backorders for product %s: %w", product.Name, err)
@@ -595,7 +599,8 @@ func BackfillSalesBackordersForProduct(db *gorm.DB, productID uint, userID uint)
 			Joins("JOIN sales ON sales.id = sale_items.sale_id").
 			Preload("Sale").
 			Where("sale_items.product_id = ? AND sale_items.backorder_quantity > 0 AND sale_items.deleted_at IS NULL", product.ID).
-			Where("sales.status IN ? AND sales.deleted_at IS NULL", trackedSalesBackorderStatuses).
+			Where("COALESCE(NULLIF(sales.type, ''), ?) = ? AND sales.status IN ? AND sales.deleted_at IS NULL",
+				models.SaleTypeInvoice, models.SaleTypeInvoice, trackedSalesBackorderStatuses).
 			Order("sales.date ASC, sales.id ASC, sale_items.id ASC").
 			Find(&saleItems).Error; err != nil {
 			return fmt.Errorf("failed to load open sale backorders for product %s: %w", product.Name, err)
@@ -788,7 +793,8 @@ func populateBackfillPendingQuantity(tx *gorm.DB, result *ProductBackorderBackfi
 		Select("COALESCE(SUM(sale_items.backorder_quantity), 0) AS pending_backorder_qty").
 		Joins("JOIN sales ON sales.id = sale_items.sale_id").
 		Where("sale_items.product_id = ? AND sale_items.backorder_quantity > 0 AND sale_items.deleted_at IS NULL", result.ProductID).
-		Where("sales.status IN ? AND sales.deleted_at IS NULL", trackedSalesBackorderStatuses).
+		Where("COALESCE(NULLIF(sales.type, ''), ?) = ? AND sales.status IN ? AND sales.deleted_at IS NULL",
+			models.SaleTypeInvoice, models.SaleTypeInvoice, trackedSalesBackorderStatuses).
 		Scan(&row).Error; err != nil {
 		return fmt.Errorf("failed to query remaining backorder quantity for product %d: %w", result.ProductID, err)
 	}
@@ -939,7 +945,8 @@ func PopulateProductBackorderMetrics(tx *gorm.DB, products []models.Product) err
 		`).
 		Joins("JOIN sales ON sales.id = sale_items.sale_id").
 		Where("sale_items.product_id IN ? AND sale_items.deleted_at IS NULL", productIDs).
-		Where("sales.status IN ? AND sales.deleted_at IS NULL", trackedSalesBackorderStatuses).
+		Where("COALESCE(NULLIF(sales.type, ''), ?) = ? AND sales.status IN ? AND sales.deleted_at IS NULL",
+			models.SaleTypeInvoice, models.SaleTypeInvoice, trackedSalesBackorderStatuses).
 		Group("sale_items.product_id").
 		Scan(&rows).Error; err != nil {
 		return fmt.Errorf("failed to query product backorder metrics: %w", err)

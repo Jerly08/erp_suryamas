@@ -31,7 +31,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="id" suppressHydrationWarning>
       <head>
         <link rel="icon" href={HEAD_ICON_PATH} sizes="192x192" type="image/png" />
         <link rel="shortcut icon" href={HEAD_ICON_PATH} sizes="192x192" type="image/png" />

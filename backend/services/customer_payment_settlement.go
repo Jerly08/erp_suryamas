@@ -3,12 +3,14 @@ package services
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"app-sistem-akuntansi/models"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const customerSettlementTolerance = 0.005
@@ -44,6 +46,77 @@ func normalizeCustomerSettlementTreatment(value string) string {
 	default:
 		return strings.ToUpper(strings.TrimSpace(value))
 	}
+}
+
+// customerSettlementInvoiceIDs extracts the customer invoices requested by one
+// receipt. The IDs are sorted before they are locked so two multi-invoice
+// receipts cannot deadlock merely because their allocation arrays arrived in a
+// different order.
+func customerSettlementInvoiceIDs(req *PaymentWithJournalRequest) ([]uint, error) {
+	if req == nil {
+		return nil, fmt.Errorf("payment request is required")
+	}
+
+	seen := make(map[uint]struct{})
+	add := func(invoiceID *uint) error {
+		if invoiceID == nil || *invoiceID == 0 {
+			return fmt.Errorf("invoice allocation is missing invoice_id")
+		}
+		if _, exists := seen[*invoiceID]; exists {
+			return fmt.Errorf("invoice %d appears more than once in one receipt", *invoiceID)
+		}
+		seen[*invoiceID] = struct{}{}
+		return nil
+	}
+
+	if len(req.InvoiceAllocations) > 0 {
+		for _, allocation := range req.InvoiceAllocations {
+			if err := add(allocation.InvoiceID); err != nil {
+				return nil, err
+			}
+		}
+	} else if req.TargetInvoiceID != nil {
+		if err := add(req.TargetInvoiceID); err != nil {
+			return nil, err
+		}
+	}
+
+	ids := make([]uint, 0, len(seen))
+	for invoiceID := range seen {
+		ids = append(ids, invoiceID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids, nil
+}
+
+// lockCustomerSettlementInvoices serializes all customer receipts that target
+// the same invoice. The lock is deliberately taken before any code reads
+// OutstandingAmount, creates a payment, or writes a journal.
+func (eps *EnhancedPaymentServiceWithJournal) lockCustomerSettlementInvoices(
+	tx *gorm.DB,
+	req *PaymentWithJournalRequest,
+	customerID uint,
+) ([]uint, error) {
+	if tx == nil {
+		return nil, fmt.Errorf("payment transaction is required")
+	}
+
+	invoiceIDs, err := customerSettlementInvoiceIDs(req)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, invoiceID := range invoiceIDs {
+		var sale models.Sale
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, invoiceID).Error; err != nil {
+			return nil, fmt.Errorf("invoice %d not found: %w", invoiceID, err)
+		}
+		if sale.CustomerID != customerID {
+			return nil, fmt.Errorf("invoice %d does not belong to customer %d", invoiceID, customerID)
+		}
+	}
+
+	return invoiceIDs, nil
 }
 
 func (eps *EnhancedPaymentServiceWithJournal) customerPaymentRoundingThreshold(tx *gorm.DB) (float64, error) {
@@ -98,7 +171,7 @@ func (eps *EnhancedPaymentServiceWithJournal) planCustomerSettlement(
 		}
 
 		var sale models.Sale
-		if err := tx.First(&sale, invoiceID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, invoiceID).Error; err != nil {
 			return fmt.Errorf("invoice %d not found: %w", invoiceID, err)
 		}
 		if sale.CustomerID != contact.ID {
@@ -253,7 +326,7 @@ func (eps *EnhancedPaymentServiceWithJournal) loadStoredReceivableSettlement(
 		}
 
 		var sale models.Sale
-		if err = tx.First(&sale, *allocation.InvoiceID).Error; err != nil {
+		if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *allocation.InvoiceID).Error; err != nil {
 			err = fmt.Errorf("load invoice %d for payment settlement: %w", *allocation.InvoiceID, err)
 			return
 		}
@@ -544,7 +617,7 @@ func (eps *EnhancedPaymentServiceWithJournal) validateStoredRoundingSettlement(
 	}
 
 	var sale models.Sale
-	if err := tx.First(&sale, *plan.primaryInvoiceID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *plan.primaryInvoiceID).Error; err != nil {
 		return nil, 0, fmt.Errorf("load invoice for rounding settlement: %w", err)
 	}
 	if sale.CustomerID != payment.ContactID {
@@ -719,7 +792,7 @@ func (eps *EnhancedPaymentServiceWithJournal) cancelCustomerSettlementForReversa
 	}
 
 	var sale models.Sale
-	if err := tx.First(&sale, *allocation.InvoiceID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *allocation.InvoiceID).Error; err != nil {
 		return fmt.Errorf("load rounding invoice for reversal: %w", err)
 	}
 	roundingAmount := math.Abs(payment.SettlementDifference)

@@ -25,6 +25,15 @@ const translationsMap = {
   en: enTranslations
 };
 
+const getTranslationValue = (source: unknown, key: string): unknown => {
+  return key.split('.').reduce<unknown>((value, segment) => {
+    if (value && typeof value === 'object' && segment in value) {
+      return (value as Record<string, unknown>)[segment];
+    }
+    return undefined;
+  }, source);
+};
+
 export const LanguageProvider: React.FC<LanguageProviderProps> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>('id');
   const [translations, setTranslations] = useState<any>(translationsMap['id']);
@@ -43,6 +52,9 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({ children }) 
   // Update translations when language changes
   useEffect(() => {
     setTranslations(translationsMap[language]);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = language;
+    }
   }, [language]);
 
   const setLanguage = (lang: Language) => {
@@ -54,30 +66,28 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({ children }) 
 
   // Translation function with interpolation support
   const t = (key: string, interpolations?: Record<string, string | number>): string => {
-    // Support nested keys with dot notation
-    const keys = key.split('.');
-    let value: any = translations;
+    const value = getTranslationValue(translations, key);
+    const fallbackLanguage: Language = language === 'id' ? 'en' : 'id';
+    const fallbackValue = getTranslationValue(translationsMap[fallbackLanguage], key);
+    const result = typeof value === 'string'
+      ? value
+      : typeof fallbackValue === 'string'
+        ? fallbackValue
+        : key;
 
-    for (const k of keys) {
-      if (value && typeof value === 'object' && k in value) {
-        value = value[k];
-      } else {
-        // Return the key itself if translation not found
-        console.warn(`Translation not found for key: ${key}`);
-        return key;
-      }
+    if (result === key) {
+      console.warn(`Translation not found for key: ${key}`);
     }
 
-    let result = typeof value === 'string' ? value : key;
-
     // Apply interpolations if provided
-    if (interpolations && typeof result === 'string') {
+    let translated = result;
+    if (interpolations) {
       Object.entries(interpolations).forEach(([placeholder, replacement]) => {
-        result = result.replace(new RegExp(`{{${placeholder}}}`, 'g'), String(replacement));
+        translated = translated.replace(new RegExp(`{{${placeholder}}}`, 'g'), String(replacement));
       });
     }
 
-    return result;
+    return translated;
   };
 
   const value: LanguageContextType = {

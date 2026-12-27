@@ -140,7 +140,7 @@ func TestBackfillSalesBackordersForProductUsesAvailableStock(t *testing.T) {
 	})
 }
 
-func TestSalesBackorderEstimatedHPPFlowFromInvoiceToPurchaseSettlement(t *testing.T) {
+func TestSalesOrderCreatesSeparateInvoiceAndTracksBackorderOnce(t *testing.T) {
 	resetSettingsCacheForTest()
 	defer resetSettingsCacheForTest()
 
@@ -190,7 +190,7 @@ func TestSalesBackorderEstimatedHPPFlowFromInvoiceToPurchaseSettlement(t *testin
 	ppnRate := 0.0
 	sale, err := salesService.CreateSale(models.SaleCreateRequest{
 		CustomerID:          1,
-		Type:                "INVOICE",
+		Type:                models.SaleTypeOrder,
 		Date:                time.Date(2026, 5, 8, 0, 0, 0, 0, time.UTC),
 		DueDate:             time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC),
 		PPNPercent:          &ppnRate,
@@ -212,9 +212,45 @@ func TestSalesBackorderEstimatedHPPFlowFromInvoiceToPurchaseSettlement(t *testin
 	require.Equal(t, 3, sale.SaleItems[0].BackorderQuantity)
 	require.Equal(t, models.SaleFulfillmentStatusPartialBackorder, sale.SaleItems[0].FulfillmentStatus)
 
+	confirmedOrder, err := salesService.ConfirmSale(sale.ID, 1)
+	require.NoError(t, err)
+	require.Equal(t, models.SaleStatusConfirmed, confirmedOrder.Status)
+
 	invoicedSale, err := salesService.CreateInvoice(sale.ID, 1)
 	require.NoError(t, err)
+	require.NotEqual(t, sale.ID, invoicedSale.ID)
+	require.Equal(t, models.SaleTypeInvoice, invoicedSale.Type)
+	require.NotNil(t, invoicedSale.SourceOrderID)
+	require.Equal(t, sale.ID, *invoicedSale.SourceOrderID)
 	require.Equal(t, models.SaleStatusInvoiced, invoicedSale.Status)
+	require.Len(t, invoicedSale.SaleItems, 1)
+
+	var completedOrder models.Sale
+	require.NoError(t, db.First(&completedOrder, sale.ID).Error)
+	require.Equal(t, models.SaleTypeOrder, completedOrder.Type)
+	require.Equal(t, models.SaleStatusCompleted, completedOrder.Status)
+	require.Empty(t, completedOrder.InvoiceNumber)
+
+	var childInvoiceCount int64
+	require.NoError(t, db.Model(&models.Sale{}).
+		Where("source_order_id = ? AND type = ?", sale.ID, models.SaleTypeInvoice).
+		Count(&childInvoiceCount).Error)
+	require.EqualValues(t, 1, childInvoiceCount)
+
+	// The operational source order remains queryable by type, while the default
+	// summary must count only one commercial transaction after invoicing.
+	defaultSummary, err := salesService.GetSalesSummary(models.SalesFilter{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, defaultSummary.TotalSales)
+	require.InDelta(t, 1_000, defaultSummary.TotalAmount, 0.01)
+
+	orderSummary, err := salesService.GetSalesSummary(models.SalesFilter{Type: models.SaleTypeOrder})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, orderSummary.TotalSales)
+
+	invoiceSummary, err := salesService.GetSalesSummary(models.SalesFilter{Type: models.SaleTypeInvoice})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, invoiceSummary.TotalSales)
 
 	var productAfterInvoice models.Product
 	require.NoError(t, db.First(&productAfterInvoice, 1).Error)
@@ -264,7 +300,7 @@ func TestSalesBackorderEstimatedHPPFlowFromInvoiceToPurchaseSettlement(t *testin
 	require.Contains(t, affectedProductIDs, uint(1))
 
 	var settledSaleItem models.SaleItem
-	require.NoError(t, db.First(&settledSaleItem, sale.SaleItems[0].ID).Error)
+	require.NoError(t, db.First(&settledSaleItem, invoicedSale.SaleItems[0].ID).Error)
 	require.Equal(t, 0, settledSaleItem.BackorderQuantity)
 	require.Equal(t, 5, settledSaleItem.FulfilledQuantity)
 	require.Equal(t, models.SaleFulfillmentStatusFulfilled, settledSaleItem.FulfillmentStatus)

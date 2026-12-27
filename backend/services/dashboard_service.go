@@ -12,6 +12,55 @@ type DashboardService struct {
 	DB *gorm.DB
 }
 
+// dashboardFinancialSaleStatuses are the lifecycle states that have produced a
+// financial sales document.  Sales Orders and Quotations are pipeline
+// documents; they must not be mixed into recognized revenue once an order is
+// represented by its own Invoice.
+var dashboardFinancialSaleStatuses = []string{
+	models.SaleStatusInvoiced,
+	models.SaleStatusOverdue,
+	models.SaleStatusPartiallyPaid,
+	models.SaleStatusPaid,
+	models.SaleStatusCredited,
+}
+
+// applyFinancialInvoiceScope keeps dashboard money metrics tied to financial
+// documents only.  An empty type is a pre-existing legacy invoice; all new
+// documents have an explicit type.
+func applyFinancialInvoiceScope(query *gorm.DB) *gorm.DB {
+	return query.Where(
+		"COALESCE(NULLIF(type, ''), ?) = ?",
+		models.SaleTypeInvoice,
+		models.SaleTypeInvoice,
+	)
+}
+
+// approvedSalesReturnRevenueQuery returns the tax-exclusive credited value of
+// posted returns.  The original invoice stays immutable for audit purposes, so
+// financial dashboards must subtract the credit-note lines rather than mutate
+// the invoice totals or count a second Sales document.
+func approvedSalesReturnRevenueQuery(db *gorm.DB) *gorm.DB {
+	return db.Table("sale_return_items AS return_items").
+		Joins("JOIN sale_returns AS sale_returns ON sale_returns.id = return_items.sale_return_id").
+		Joins("JOIN sales AS sales ON sales.id = sale_returns.sale_id").
+		Where("return_items.deleted_at IS NULL AND sale_returns.deleted_at IS NULL AND sales.deleted_at IS NULL").
+		Where("sale_returns.status = ?", models.ReturnStatusApproved).
+		Where(
+			"COALESCE(NULLIF(sales.type, ''), ?) = ?",
+			models.SaleTypeInvoice,
+			models.SaleTypeInvoice,
+		)
+}
+
+func (ds *DashboardService) approvedSalesReturnRevenue(startDate, endDate string) (float64, error) {
+	var returnRevenue float64
+	err := approvedSalesReturnRevenueQuery(ds.DB).
+		Where("sale_returns.date >= ? AND sale_returns.date <= ?", startDate, endDate).
+		Select("COALESCE(SUM(return_items.total_amount), 0)").
+		Scan(&returnRevenue).Error
+	return returnRevenue, err
+}
+
 func NewDashboardService(db *gorm.DB) *DashboardService {
 	return &DashboardService{DB: db}
 }
@@ -159,17 +208,25 @@ func (ds *DashboardService) GetDashboardAnalyticsForRole(role string) (*Analytic
 func (ds *DashboardService) getCurrentPeriodTotals(startDate, endDate string) (map[string]float64, error) {
 	totals := make(map[string]float64)
 
-	// Total sales for the period from approved/completed commercial documents.
+	// Revenue is recognized from invoices only.  An ORDER is intentionally not
+	// included: it remains visible as pipeline and now has a separate invoice.
 	var totalSales float64
-	err := ds.DB.Model(&models.Sale{}).
+	err := applyFinancialInvoiceScope(ds.DB.Model(&models.Sale{})).
 		Where("date >= ? AND date <= ? AND deleted_at IS NULL AND status IN (?)",
-			startDate, endDate, []string{"CONFIRMED", "COMPLETED", "INVOICED", "OVERDUE", "PAID"}).
+			startDate, endDate, dashboardFinancialSaleStatuses).
 		Select("COALESCE(SUM(net_before_tax), 0)").
 		Scan(&totalSales).Error
 	if err != nil {
 		return nil, err
 	}
-	totals["sales"] = totalSales
+
+	returnRevenue, err := ds.approvedSalesReturnRevenue(startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
+	// Credit notes are recognized on their own date and reduce revenue while
+	// leaving the original invoice untouched.
+	totals["sales"] = totalSales - returnRevenue
 
 	// Total purchases for the period from approved/completed purchasing documents.
 	var totalPurchases float64
@@ -185,9 +242,9 @@ func (ds *DashboardService) getCurrentPeriodTotals(startDate, endDate string) (m
 
 	// Accounts receivable from collectible sales only.
 	var accountsReceivable float64
-	err = ds.DB.Model(&models.Sale{}).
+	err = applyFinancialInvoiceScope(ds.DB.Model(&models.Sale{})).
 		Where("date >= ? AND date <= ? AND status IN (?) AND outstanding_amount > 0 AND deleted_at IS NULL",
-			startDate, endDate, []string{"INVOICED", "OVERDUE"}).
+			startDate, endDate, []string{models.SaleStatusInvoiced, models.SaleStatusOverdue, models.SaleStatusPartiallyPaid}).
 		Select("COALESCE(SUM(outstanding_amount), 0)").
 		Scan(&accountsReceivable).Error
 	if err != nil {
@@ -227,15 +284,34 @@ func (ds *DashboardService) getMonthlySalesData() ([]MonthlyData, error) {
 	var results []monthlyValueQueryResult
 	err := ds.DB.Raw(`
 		SELECT 
-			TO_CHAR(DATE_TRUNC('month', date), 'YYYY-MM') as period,
-			TO_CHAR(DATE_TRUNC('month', date), 'Mon') as month,
-			COALESCE(SUM(net_before_tax), 0) as value
-		FROM sales 
-		WHERE date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '6 months'
-			AND deleted_at IS NULL
-			AND status IN ('CONFIRMED', 'COMPLETED', 'INVOICED', 'OVERDUE', 'PAID')
-		GROUP BY DATE_TRUNC('month', date), TO_CHAR(DATE_TRUNC('month', date), 'YYYY-MM'), TO_CHAR(DATE_TRUNC('month', date), 'Mon')
-		ORDER BY DATE_TRUNC('month', date)
+			TO_CHAR(DATE_TRUNC('month', financial_document_date), 'YYYY-MM') as period,
+			TO_CHAR(DATE_TRUNC('month', financial_document_date), 'Mon') as month,
+			COALESCE(SUM(revenue_amount), 0) as value
+		FROM (
+			SELECT date AS financial_document_date, net_before_tax AS revenue_amount
+			FROM sales
+			WHERE date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '6 months'
+				AND deleted_at IS NULL
+				AND COALESCE(NULLIF(type, ''), 'INVOICE') = 'INVOICE'
+				AND status IN ('INVOICED', 'OVERDUE', 'PARTIALLY_PAID', 'PAID', 'CREDITED')
+
+			UNION ALL
+
+			SELECT sale_returns.date AS financial_document_date,
+				-SUM(return_items.total_amount) AS revenue_amount
+			FROM sale_returns
+			JOIN sale_return_items AS return_items ON return_items.sale_return_id = sale_returns.id
+			JOIN sales ON sales.id = sale_returns.sale_id
+			WHERE sale_returns.date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '6 months'
+				AND sale_returns.deleted_at IS NULL
+				AND return_items.deleted_at IS NULL
+				AND sales.deleted_at IS NULL
+				AND sale_returns.status = 'APPROVED'
+				AND COALESCE(NULLIF(sales.type, ''), 'INVOICE') = 'INVOICE'
+			GROUP BY sale_returns.id, sale_returns.date
+		) AS financial_sales
+		GROUP BY DATE_TRUNC('month', financial_document_date), TO_CHAR(DATE_TRUNC('month', financial_document_date), 'YYYY-MM'), TO_CHAR(DATE_TRUNC('month', financial_document_date), 'Mon')
+		ORDER BY DATE_TRUNC('month', financial_document_date)
 	`).Scan(&results).Error
 
 	if err != nil {
@@ -491,13 +567,22 @@ func (ds *DashboardService) GetQuickStats() (map[string]interface{}, error) {
 
 	// Today's sales
 	var todaySales float64
-	err = ds.DB.Model(&models.Sale{}).
-		Where("DATE(created_at) = CURRENT_DATE").
+	err = applyFinancialInvoiceScope(ds.DB.Model(&models.Sale{})).
+		Where("DATE(created_at) = CURRENT_DATE AND deleted_at IS NULL AND status IN (?)", dashboardFinancialSaleStatuses).
 		Select("COALESCE(SUM(net_before_tax), 0)").
 		Scan(&todaySales).Error
 	if err != nil {
 		return nil, err
 	}
+	var todayReturnRevenue float64
+	err = approvedSalesReturnRevenueQuery(ds.DB).
+		Where("DATE(sale_returns.date) = CURRENT_DATE").
+		Select("COALESCE(SUM(return_items.total_amount), 0)").
+		Scan(&todayReturnRevenue).Error
+	if err != nil {
+		return nil, err
+	}
+	todaySales -= todayReturnRevenue
 	stats["today_sales"] = todaySales
 
 	// Today's purchases (only approved)

@@ -19,6 +19,23 @@ type DashboardController struct {
 	employeeDashboardService *services.EmployeeDashboardService
 }
 
+var dashboardCollectibleInvoiceStatuses = []string{
+	models.SaleStatusInvoiced,
+	models.SaleStatusOverdue,
+	models.SaleStatusPartiallyPaid,
+}
+
+// applyDashboardInvoiceScope prevents a source Sales Order from appearing as a
+// receivable or financial invoice after it has produced a separate child
+// Invoice. Empty type remains compatible with pre-type legacy invoices.
+func applyDashboardInvoiceScope(query *gorm.DB) *gorm.DB {
+	return query.Where(
+		"COALESCE(NULLIF(type, ''), ?) = ?",
+		models.SaleTypeInvoice,
+		models.SaleTypeInvoice,
+	)
+}
+
 func NewDashboardController(db *gorm.DB, stockMonitoringService *services.StockMonitoringService) *DashboardController {
 	return &DashboardController{
 		DB:                       db,
@@ -165,9 +182,9 @@ func (dc *DashboardController) GetFinanceDashboardData(c *gin.Context) {
 
 	// Invoices pending payment (approved/invoiced sales only)
 	var invoicesPendingPayment int64
-	dc.DB.Model(&models.Sale{}).
+	applyDashboardInvoiceScope(dc.DB.Model(&models.Sale{})).
 		Where("status IN (?) AND outstanding_amount > 0 AND deleted_at IS NULL",
-			[]string{"INVOICED", "OVERDUE"}).
+			dashboardCollectibleInvoiceStatuses).
 		Count(&invoicesPendingPayment)
 	financeData["invoices_pending_payment"] = invoicesPendingPayment
 
@@ -188,8 +205,8 @@ func (dc *DashboardController) GetFinanceDashboardData(c *gin.Context) {
 
 	// Outstanding receivables amount from collectible sales only
 	var outstandingReceivables float64
-	dc.DB.Model(&models.Sale{}).
-		Where("status IN (?) AND outstanding_amount > 0 AND deleted_at IS NULL", []string{"INVOICED", "OVERDUE"}).
+	applyDashboardInvoiceScope(dc.DB.Model(&models.Sale{})).
+		Where("status IN (?) AND outstanding_amount > 0 AND deleted_at IS NULL", dashboardCollectibleInvoiceStatuses).
 		Select("COALESCE(SUM(outstanding_amount), 0)").
 		Scan(&outstandingReceivables)
 	financeData["outstanding_receivables"] = outstandingReceivables
@@ -287,8 +304,8 @@ func (dc *DashboardController) GetFinanceStaffDashboardData(c *gin.Context) {
 		Count(&approvedPurchaseNotificationsCount)
 
 	var outstandingReceivables float64
-	dc.DB.Model(&models.Sale{}).
-		Where("status IN (?) AND outstanding_amount > 0 AND deleted_at IS NULL", []string{"INVOICED", "OVERDUE"}).
+	applyDashboardInvoiceScope(dc.DB.Model(&models.Sale{})).
+		Where("status IN (?) AND outstanding_amount > 0 AND deleted_at IS NULL", dashboardCollectibleInvoiceStatuses).
 		Select("COALESCE(SUM(outstanding_amount), 0)").
 		Scan(&outstandingReceivables)
 
@@ -837,13 +854,30 @@ func (dc *DashboardController) getMonthlySalesData() []map[string]interface{} {
 	var results []MonthlyData
 	dc.DB.Raw(`
 		SELECT 
-			TO_CHAR(date, 'Mon') as month,
-			COALESCE(SUM(total_amount), 0) as value
-		FROM sales 
-		WHERE date >= CURRENT_DATE - INTERVAL '7 months'
-			AND deleted_at IS NULL
-		GROUP BY EXTRACT(YEAR FROM date), EXTRACT(MONTH FROM date), TO_CHAR(date, 'Mon')
-		ORDER BY EXTRACT(YEAR FROM date), EXTRACT(MONTH FROM date)
+			TO_CHAR(financial_document_date, 'Mon') as month,
+			COALESCE(SUM(invoice_amount), 0) as value
+		FROM (
+			SELECT date AS financial_document_date, total_amount AS invoice_amount
+			FROM sales
+			WHERE date >= CURRENT_DATE - INTERVAL '7 months'
+				AND deleted_at IS NULL
+				AND COALESCE(NULLIF(type, ''), 'INVOICE') = 'INVOICE'
+				AND status IN ('INVOICED', 'OVERDUE', 'PARTIALLY_PAID', 'PAID', 'CREDITED')
+
+			UNION ALL
+
+			SELECT sale_returns.date AS financial_document_date,
+				-sale_returns.total_amount AS invoice_amount
+			FROM sale_returns
+			JOIN sales ON sales.id = sale_returns.sale_id
+			WHERE sale_returns.date >= CURRENT_DATE - INTERVAL '7 months'
+				AND sale_returns.deleted_at IS NULL
+				AND sales.deleted_at IS NULL
+				AND sale_returns.status = 'APPROVED'
+				AND COALESCE(NULLIF(sales.type, ''), 'INVOICE') = 'INVOICE'
+		) AS financial_sales
+		GROUP BY EXTRACT(YEAR FROM financial_document_date), EXTRACT(MONTH FROM financial_document_date), TO_CHAR(financial_document_date, 'Mon')
+		ORDER BY EXTRACT(YEAR FROM financial_document_date), EXTRACT(MONTH FROM financial_document_date)
 	`).Scan(&results)
 
 	// Convert to interface{} slice

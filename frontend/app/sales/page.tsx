@@ -12,6 +12,7 @@ import EnhancedSalesTable from "@/components/sales/EnhancedSalesTable";
 import EnhancedStatsCards from "@/components/sales/EnhancedStatsCards";
 import SalesForm from "@/components/sales/SalesForm";
 import PaymentForm from "@/components/sales/PaymentForm";
+import SalesReturnForm from "@/components/sales/SalesReturnForm";
 import PPh23SettlementForm from "@/components/sales/PPh23SettlementForm";
 import InvoiceTypeManagement from "@/components/invoicetype/InvoiceTypeManagement";
 import salesService, {
@@ -147,8 +148,9 @@ const SalesPageContent: React.FC = () => {
   const { user, token } = useAuth();
   const toast = useToast();
   const { t } = useTranslation();
-  const { canCreate, canEdit, canDelete, canExport } =
+  const { canCreate, canEdit, canDelete, canApprove, canExport } =
     useModulePermissions("sales");
+  const canManageSalesWorkflow = canEdit || canApprove;
   const role = normalizeRole(user?.role);
   const isAdmin = role === "admin";
   const canUseCreditCorrection =
@@ -168,6 +170,11 @@ const SalesPageContent: React.FC = () => {
     isOpen: isPaymentOpen,
     onOpen: onPaymentOpen,
     onClose: onPaymentClose,
+  } = useDisclosure();
+  const {
+    isOpen: isCreditNoteOpen,
+    onOpen: onCreditNoteOpen,
+    onClose: onCreditNoteClose,
   } = useDisclosure();
   const {
     isOpen: isPPh23Open,
@@ -207,6 +214,7 @@ const SalesPageContent: React.FC = () => {
       limit: 10,
       search: "",
       status: "",
+      type: "",
       customer_id: "",
       project_id: "",
       start_date: "",
@@ -506,6 +514,42 @@ const SalesPageContent: React.FC = () => {
     onPaymentOpen();
   };
 
+  const handleCreateCreditNote = async (sale: Sale) => {
+    try {
+      const currentSale = await salesService.getSale(sale.id);
+      const eligibleStatuses: Sale["status"][] = [
+        "INVOICED",
+        "OVERDUE",
+        "PARTIALLY_PAID",
+      ];
+      if (
+        currentSale.type !== "INVOICE" ||
+        !eligibleStatuses.includes(currentSale.status) ||
+        currentSale.outstanding_amount <= 0.005
+      ) {
+        toast({
+          title: t("sales.creditNote.unavailable"),
+          description: t("sales.creditNote.unavailableDescription"),
+          status: "warning",
+          duration: 4000,
+        });
+        return;
+      }
+
+      setState((prev) => ({ ...prev, selectedSale: currentSale }));
+      onCreditNoteOpen();
+    } catch (error: any) {
+      toast({
+        title: t("sales.creditNote.loadInvoiceFailed"),
+        description:
+          error.response?.data?.message ||
+          t("sales.creditNote.loadInvoiceFailedFallback"),
+        status: "error",
+        duration: 4000,
+      });
+    }
+  };
+
   const handlePPh23Settlement = (sale: Sale) => {
     setState((prev) => ({ ...prev, selectedSale: sale }));
     onPPh23Open();
@@ -528,18 +572,59 @@ const SalesPageContent: React.FC = () => {
   // Handle sale status actions
   const handleSaleStatusAction = async (
     sale: Sale,
-    action: "confirm" | "cancel",
+    action: "confirm" | "invoice" | "cancel",
   ) => {
     try {
       let message = "";
 
+      if (
+        action === "confirm" &&
+        (sale.status !== "DRAFT" || sale.type === "INVOICE")
+      ) {
+        toast({
+          title: "Document cannot be confirmed",
+          description: "Only draft quotations and sales orders can be confirmed.",
+          status: "warning",
+          duration: 3000,
+        });
+        return;
+      }
+
+      const canCreateInvoiceFromOrder =
+        sale.type === "ORDER" && sale.status === "CONFIRMED";
+      const canPostDirectInvoice =
+        sale.type === "INVOICE" &&
+        (sale.status === "DRAFT" || sale.status === "CONFIRMED");
+
+      if (
+        action === "invoice" &&
+        !canCreateInvoiceFromOrder &&
+        !canPostDirectInvoice
+      ) {
+        toast({
+          title: "Invoice action is not available",
+          description:
+            "Only a confirmed sales order can create an invoice, while a draft or confirmed invoice can be posted.",
+          status: "warning",
+          duration: 3000,
+        });
+        return;
+      }
+
       switch (action) {
         case "confirm":
-          // FIXED: Use createInvoiceFromSale to directly create invoice (DRAFT -> INVOICED)
-          // This will create journal entries and set proper accounting impact
+          await salesService.confirmSale(sale.id);
+          message =
+            sale.type === "QUOTATION"
+              ? "Quotation has been confirmed."
+              : "Sales order has been confirmed. Create the invoice when it is ready to be posted.";
+          break;
+        case "invoice":
           await salesService.createInvoiceFromSale(sale.id);
           message =
-            "Sale has been invoiced successfully! Journal entries have been created.";
+            sale.type === "ORDER"
+              ? "Invoice has been created from the sales order. Journal entries have been created."
+              : "Invoice has been posted successfully! Journal entries have been created.";
           break;
         case "cancel":
           const reason = window.prompt(
@@ -555,10 +640,16 @@ const SalesPageContent: React.FC = () => {
       loadSales();
       loadSalesSummary();
     } catch (error: any) {
+      const actionLabel =
+        action === "invoice"
+          ? sale.type === "ORDER"
+            ? "create the invoice"
+            : "post the invoice"
+          : `${action} the sale`;
       toast({
-        title: `Error ${action}ing sale`,
+        title: `Failed to ${actionLabel}`,
         description:
-          error.response?.data?.message || `Failed to ${action} sale`,
+          error.response?.data?.message || `Please try to ${actionLabel} again.`,
         status: "error",
         duration: 3000,
       });
@@ -572,6 +663,7 @@ const SalesPageContent: React.FC = () => {
         start_date: state.filter.start_date || undefined,
         end_date: state.filter.end_date || undefined,
         status: state.filter.status || undefined,
+        type: state.filter.type || undefined,
         customer_id: state.filter.customer_id || undefined,
         project_id: state.filter.project_id || undefined,
         search: state.filter.search || undefined,
@@ -597,6 +689,7 @@ const SalesPageContent: React.FC = () => {
         start_date: state.filter.start_date || undefined,
         end_date: state.filter.end_date || undefined,
         status: state.filter.status || undefined,
+        type: state.filter.type || undefined,
         customer_id: state.filter.customer_id || undefined,
         project_id: state.filter.project_id || undefined,
         search: state.filter.search || undefined,
@@ -681,6 +774,13 @@ const SalesPageContent: React.FC = () => {
   // Handle payment save
   const handlePaymentSave = () => {
     onPaymentClose();
+    loadSales();
+    loadSalesSummary();
+  };
+
+  const handleCreditNoteSave = () => {
+    onCreditNoteClose();
+    setState((prev) => ({ ...prev, selectedSale: null }));
     loadSales();
     loadSalesSummary();
   };
@@ -935,6 +1035,29 @@ const SalesPageContent: React.FC = () => {
                 />
               </Box>
 
+              <Box minW="170px">
+                <Text
+                  fontSize="sm"
+                  fontWeight="medium"
+                  mb={2}
+                  color={textColor}
+                >
+                  {t("common.type")}
+                </Text>
+                <Select
+                  placeholder={t("common.all")}
+                  value={state.filter.type}
+                  onChange={(e) => handleFilterChange("type", e.target.value)}
+                  bg={tableBg}
+                >
+                  <option value="QUOTATION">
+                    {t("sales.form.quotation")}
+                  </option>
+                  <option value="ORDER">{t("sales.salesOrder")}</option>
+                  <option value="INVOICE">{t("sales.invoice")}</option>
+                </Select>
+              </Box>
+
               <Box minW="180px">
                 <Text
                   fontSize="sm"
@@ -951,8 +1074,21 @@ const SalesPageContent: React.FC = () => {
                   bg={tableBg}
                 >
                   <option value="DRAFT">{t("sales.draft")}</option>
+                  <option value="PENDING">
+                    {t("sales.statuses.pending")}
+                  </option>
+                  <option value="CONFIRMED">
+                    {t("sales.statuses.confirmed")}
+                  </option>
+                  <option value="COMPLETED">
+                    {t("sales.statuses.completed")}
+                  </option>
                   <option value="INVOICED">{t("sales.invoiced")}</option>
+                  <option value="PARTIALLY_PAID">
+                    {t("sales.statuses.partially_paid")}
+                  </option>
                   <option value="PAID">{t("sales.paid")}</option>
+                  <option value="OVERDUE">{t("sales.overdue")}</option>
                   <option value="CANCELLED">{t("sales.cancelled")}</option>
                 </Select>
               </Box>
@@ -1054,21 +1190,27 @@ const SalesPageContent: React.FC = () => {
           onViewDetails={handleViewDetails}
           onEdit={canEdit ? (sale) => handleSaleAction(sale) : undefined}
           onConfirm={
-            canEdit
+            canManageSalesWorkflow
               ? (sale) => handleSaleStatusAction(sale, "confirm")
               : undefined
           }
+          onCreateInvoice={
+            canManageSalesWorkflow
+              ? (sale) => handleSaleStatusAction(sale, "invoice")
+              : undefined
+          }
           onCancel={
-            canEdit
+            canManageSalesWorkflow
               ? (sale) => handleSaleStatusAction(sale, "cancel")
               : undefined
           }
           onPayment={canEdit ? handlePayment : undefined}
+          onCreateCreditNote={canApprove ? handleCreateCreditNote : undefined}
           onPPh23Settlement={canEdit ? handlePPh23Settlement : undefined}
           onDelete={canDelete ? handleDelete : undefined}
           onDuplicate={canCreate ? handleDuplicate : undefined}
-          onDownloadInvoice={handleDownloadInvoice}
-          onCreateReceipt={handleCreateReceipt}
+          onDownloadInvoice={canExport ? handleDownloadInvoice : undefined}
+          onCreateReceipt={canExport ? handleCreateReceipt : undefined}
           onCreditCorrection={
             canUseCreditCorrection ? handleCreditCorrection : undefined
           }
@@ -1215,6 +1357,13 @@ const SalesPageContent: React.FC = () => {
         isOpen={isPaymentOpen}
         onClose={onPaymentClose}
         onSave={handlePaymentSave}
+        sale={state.selectedSale}
+      />
+
+      <SalesReturnForm
+        isOpen={isCreditNoteOpen}
+        onClose={onCreditNoteClose}
+        onSave={handleCreditNoteSave}
         sale={state.selectedSale}
       />
 

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -11,8 +12,10 @@ import (
 	"app-sistem-akuntansi/repositories"
 	"app-sistem-akuntansi/utils"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // EnhancedPaymentServiceWithJournal extends payment service with SSOT journal integration
@@ -1655,9 +1658,12 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 	}
 
 	var (
-		payment       *models.Payment
-		journalResult *PaymentJournalResult
-		response      = &PaymentWithJournalResponse{
+		payment                     *models.Payment
+		journalResult               *PaymentJournalResult
+		idempotentPaymentID         uint
+		customerReceiptInvoiceIDs   []uint
+		customerReceiptReferenceKey string
+		response                    = &PaymentWithJournalResponse{
 			Success: false,
 		}
 	)
@@ -1669,15 +1675,44 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 		if err != nil {
 			return fmt.Errorf("contact not found: %w", err)
 		}
+		isCustomerReceipt := strings.EqualFold(strings.TrimSpace(contact.Type), "CUSTOMER")
+
+		// The reference lock comes before invoice locks. This prevents two
+		// concurrent requests with the same bank receipt reference but different
+		// invoice IDs from both seeing an empty reference query and posting a
+		// settlement. The partial unique index on the normalized key remains the
+		// durable PostgreSQL backstop for this path.
+		if isCustomerReceipt {
+			customerReceiptReferenceKey = normalizedCustomerReceiptReference(req.Reference)
+			if err := lockCustomerReceiptReference(tx, contact.ID, customerReceiptReferenceKey); err != nil {
+				return err
+			}
+
+			customerReceiptInvoiceIDs, err = eps.lockCustomerSettlementInvoices(tx, req, contact.ID)
+			if err != nil {
+				return err
+			}
+
+			existingPayment, existingErr := eps.findIdempotentCustomerReceipt(tx, req, contact.ID, customerReceiptInvoiceIDs)
+			if existingErr != nil {
+				return existingErr
+			}
+			if existingPayment != nil {
+				idempotentPaymentID = existingPayment.ID
+				return nil
+			}
+		}
 
 		// Step 2: Get and validate cash/bank account
-		cashBank, err := eps.cashBankRepo.FindByID(req.CashBankID)
-		if err != nil {
+		var cashBank models.CashBank
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Preload("Account").
+			First(&cashBank, req.CashBankID).Error; err != nil {
 			return fmt.Errorf("cash/bank account not found: %w", err)
 		}
 		normalizedCurrency := normalizeCashBankCurrency(cashBank.Currency)
 		var customerSettlement *customerSettlementPlan
-		if strings.EqualFold(strings.TrimSpace(contact.Type), "CUSTOMER") {
+		if isCustomerReceipt {
 			customerSettlement, err = eps.planCustomerSettlement(tx, req, contact)
 			if err != nil {
 				return err
@@ -1738,7 +1773,7 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 			}
 			exchangeRate = req.ExchangeRate
 			nativeAmount = req.Amount / req.ExchangeRate
-			calculatedBookAmountIDR, _, err := calculatePaymentReductionBookAmount(cashBank, nativeAmount)
+			calculatedBookAmountIDR, _, err := calculatePaymentReductionBookAmount(&cashBank, nativeAmount)
 			if err != nil {
 				return fmt.Errorf("failed to calculate USD carrying book amount: %w", err)
 			}
@@ -1785,28 +1820,29 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 		cashBankID := req.CashBankID
 
 		payment = &models.Payment{
-			ContactID:                req.ContactID,
-			UserID:                   req.UserID,
-			Date:                     req.Date,
-			Amount:                   req.Amount,
-			NativeAmount:             nativeAmount,
-			Currency:                 normalizedCurrency,
-			ExchangeRate:             exchangeRate,
-			BookAmountIDR:            bookAmountIDR,
-			ForexGainLossAmount:      forexGainLossAmount,
-			ForexGainLossType:        forexGainLossType,
-			Method:                   req.Method,
-			CashBankID:               &cashBankID,
-			Reference:                req.Reference,
-			Notes:                    req.Notes,
-			SettlementTreatment:      models.PaymentSettlementOpenBalance,
-			Status:                   status,
-			ApprovalStage:            approvalStage,
-			RequireDirectorApproval:  req.RequireDirectorApproval,
-			FinanceManagerApprovedBy: financeManagerApprovedBy,
-			FinanceManagerApprovedAt: financeManagerApprovedAt,
-			ApprovedBy:               approvedBy,
-			ApprovedAt:               approvedAt,
+			ContactID:                   req.ContactID,
+			UserID:                      req.UserID,
+			Date:                        req.Date,
+			Amount:                      req.Amount,
+			NativeAmount:                nativeAmount,
+			Currency:                    normalizedCurrency,
+			ExchangeRate:                exchangeRate,
+			BookAmountIDR:               bookAmountIDR,
+			ForexGainLossAmount:         forexGainLossAmount,
+			ForexGainLossType:           forexGainLossType,
+			Method:                      req.Method,
+			CashBankID:                  &cashBankID,
+			Reference:                   req.Reference,
+			CustomerReceiptReferenceKey: customerReceiptReferenceKey,
+			Notes:                       req.Notes,
+			SettlementTreatment:         models.PaymentSettlementOpenBalance,
+			Status:                      status,
+			ApprovalStage:               approvalStage,
+			RequireDirectorApproval:     req.RequireDirectorApproval,
+			FinanceManagerApprovedBy:    financeManagerApprovedBy,
+			FinanceManagerApprovedAt:    financeManagerApprovedAt,
+			ApprovedBy:                  approvedBy,
+			ApprovedAt:                  approvedAt,
 		}
 		if customerSettlement != nil {
 			payment.SettlementTreatment = customerSettlement.Treatment
@@ -1868,7 +1904,7 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 				journalLines, journalDescription, customerJournalErr = eps.buildCustomerReceiptJournalLines(
 					tx,
 					payment,
-					cashBank,
+					&cashBank,
 					contact.Name,
 					receivableSettlementBookIDR,
 					allocatedAmount,
@@ -1985,7 +2021,7 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 		// We DO NOT create another journal here to avoid double-posting because the SSOT journal above
 		// already debits/credits the GL bank account.
 		if !approvalPending {
-			if err := eps.applyCashBankMovement(tx, cashBank, contact.Type, req.Amount, payment, req.Date); err != nil {
+			if err := eps.applyCashBankMovement(tx, &cashBank, contact.Type, req.Amount, payment, req.Date); err != nil {
 				return fmt.Errorf("failed to update Cash & Bank balances: %w", err)
 			}
 		}
@@ -1994,7 +2030,7 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 		response.Payment = payment
 		response.JournalResult = journalResult
 		response.Contact = contact
-		response.CashBank = cashBank
+		response.CashBank = &cashBank
 		response.Allocations = allocations
 		if customerSettlement != nil {
 			response.Settlement = &customerSettlement.CustomerPaymentSettlementSummary
@@ -2006,8 +2042,27 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 	})
 
 	if err != nil {
+		// An advisory lock normally makes this path unreachable. Keep the
+		// database uniqueness fallback anyway: another write path or a process
+		// that predates the lock must never turn a retry into duplicate journals.
+		if isCustomerReceiptReferenceUniqueViolation(err) {
+			idempotentResponse, resolveErr := eps.resolveCustomerReceiptUniqueConflict(
+				req,
+				customerReceiptInvoiceIDs,
+				customerReceiptReferenceKey,
+			)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			if idempotentResponse != nil {
+				return idempotentResponse, nil
+			}
+		}
 		log.Printf("❌ Payment creation failed: %v", err)
 		return nil, err
+	}
+	if idempotentPaymentID != 0 {
+		return eps.idempotentCustomerReceiptResponse(idempotentPaymentID)
 	}
 
 	// Build summary
@@ -2021,6 +2076,214 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 	}
 
 	log.Printf("🎉 Payment with journal created successfully: %s", payment.Code)
+	return response, nil
+}
+
+func normalizedCustomerReceiptReference(reference string) string {
+	return strings.ToUpper(strings.TrimSpace(models.StripInternalPaymentReference(reference)))
+}
+
+// lockCustomerReceiptReference serializes requests carrying the same external
+// receipt reference before they acquire invoice locks. A row lock cannot cover
+// a reference that does not exist yet, so PostgreSQL transaction advisory locks
+// close the check-then-insert race across different invoices. The durable
+// partial unique index on Payment.CustomerReceiptReferenceKey is still the
+// hard write-level guarantee; non-PostgreSQL test databases rely on the normal
+// semantic lookup instead.
+func lockCustomerReceiptReference(tx *gorm.DB, customerID uint, referenceKey string) error {
+	if tx == nil {
+		return fmt.Errorf("payment transaction is required")
+	}
+	if customerID == 0 || referenceKey == "" || !strings.EqualFold(tx.Dialector.Name(), "postgres") {
+		return nil
+	}
+
+	if err := tx.Exec(
+		"SELECT pg_advisory_xact_lock(?::integer, hashtext(?))",
+		customerID,
+		referenceKey,
+	).Error; err != nil {
+		return fmt.Errorf("lock customer receipt reference: %w", err)
+	}
+	return nil
+}
+
+func isActiveCustomerReceiptPayment(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case models.PaymentStatusRejected, models.PaymentStatusFailed, models.PaymentStatusReversed:
+		return false
+	default:
+		return true
+	}
+}
+
+// findIdempotentCustomerReceipt returns an existing customer receipt only when
+// it is unambiguously the same receipt: same customer, one same invoice,
+// amount, and cash/bank account. A reference collision for another invoice is
+// rejected instead of guessing, preserving the accounting audit trail.
+func (eps *EnhancedPaymentServiceWithJournal) findIdempotentCustomerReceipt(
+	tx *gorm.DB,
+	req *PaymentWithJournalRequest,
+	customerID uint,
+	invoiceIDs []uint,
+) (*models.Payment, error) {
+	if tx == nil || req == nil || customerID == 0 {
+		return nil, nil
+	}
+
+	cleanReference := strings.TrimSpace(models.StripInternalPaymentReference(req.Reference))
+	referenceKey := normalizedCustomerReceiptReference(cleanReference)
+	if referenceKey == "" {
+		return nil, nil
+	}
+
+	// Draft customer receipts retain an internal allocation marker until
+	// approval. Search both representations so a delivery retry can find the
+	// same receipt at every approval stage.
+	referenceKeys := []string{referenceKey}
+	pendingReferenceKey := strings.ToUpper(models.MarkPendingDraftAllocationsReference(cleanReference))
+	if pendingReferenceKey != referenceKeys[0] {
+		referenceKeys = append(referenceKeys, pendingReferenceKey)
+	}
+
+	var candidates []models.Payment
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where(`contact_id = ? AND deleted_at IS NULL AND
+			(customer_receipt_reference_key = ? OR UPPER(TRIM(reference)) IN ?)`, customerID, referenceKey, referenceKeys).
+		Order("id ASC").
+		Find(&candidates).Error; err != nil {
+		return nil, fmt.Errorf("check existing customer receipt reference: %w", err)
+	}
+
+	var matched *models.Payment
+	for index := range candidates {
+		candidate := &candidates[index]
+		if !isActiveCustomerReceiptPayment(candidate.Status) {
+			continue
+		}
+		if len(invoiceIDs) != 1 {
+			return nil, fmt.Errorf("payment reference %q is already used by an active customer receipt; only a retry for the same single invoice can be matched safely", cleanReference)
+		}
+
+		var allocations []models.PaymentAllocation
+		if err := tx.Where("payment_id = ?", candidate.ID).Order("id ASC").Find(&allocations).Error; err != nil {
+			return nil, fmt.Errorf("load allocations for existing customer receipt: %w", err)
+		}
+
+		matchesInvoice := len(allocations) == 1 &&
+			allocations[0].InvoiceID != nil &&
+			*allocations[0].InvoiceID == invoiceIDs[0] &&
+			allocations[0].BillID == nil
+		if !matchesInvoice {
+			return nil, fmt.Errorf("payment reference %q is already used by another active customer receipt", cleanReference)
+		}
+		if math.Abs(candidate.Amount-req.Amount) > customerSettlementTolerance {
+			return nil, fmt.Errorf("payment reference %q already exists with a different amount", cleanReference)
+		}
+		if candidate.CashBankID == nil || *candidate.CashBankID != req.CashBankID {
+			return nil, fmt.Errorf("payment reference %q already exists for a different cash/bank account", cleanReference)
+		}
+		if matched != nil {
+			return nil, fmt.Errorf("payment reference %q has more than one active customer receipt; reconcile it before retrying", cleanReference)
+		}
+		matched = candidate
+	}
+
+	return matched, nil
+}
+
+func isCustomerReceiptReferenceUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23505" && pgErr.ConstraintName == "ux_payments_active_customer_receipt_reference"
+	}
+
+	// Preserve a recovery path for database drivers that do not expose pgconn's
+	// typed error through GORM but still include the index name in their error.
+	return strings.Contains(err.Error(), "ux_payments_active_customer_receipt_reference") &&
+		(strings.Contains(err.Error(), "duplicate") || strings.Contains(err.Error(), "23505"))
+}
+
+// resolveCustomerReceiptUniqueConflict runs after PostgreSQL rejects a direct
+// insert on the partial unique index. Its fresh transaction can now see the
+// winning receipt and return it only when the retry is demonstrably the same
+// one; a different invoice, amount, or bank account remains an explicit error.
+func (eps *EnhancedPaymentServiceWithJournal) resolveCustomerReceiptUniqueConflict(
+	req *PaymentWithJournalRequest,
+	invoiceIDs []uint,
+	referenceKey string,
+) (*PaymentWithJournalResponse, error) {
+	if eps == nil || eps.db == nil || req == nil || referenceKey == "" {
+		return nil, nil
+	}
+
+	var existingPaymentID uint
+	if err := eps.db.Transaction(func(tx *gorm.DB) error {
+		existing, err := eps.findIdempotentCustomerReceipt(tx, req, req.ContactID, invoiceIDs)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return fmt.Errorf("customer receipt reference %q was reserved concurrently but no active receipt could be loaded", strings.TrimSpace(models.StripInternalPaymentReference(req.Reference)))
+		}
+		existingPaymentID = existing.ID
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	return eps.idempotentCustomerReceiptResponse(existingPaymentID)
+}
+
+func (eps *EnhancedPaymentServiceWithJournal) idempotentCustomerReceiptResponse(paymentID uint) (*PaymentWithJournalResponse, error) {
+	var payment models.Payment
+	if err := eps.db.
+		Preload("Contact").
+		Preload("CashBank").
+		Preload("CashBank.Account").
+		First(&payment, paymentID).Error; err != nil {
+		return nil, fmt.Errorf("reload existing customer receipt: %w", err)
+	}
+
+	var allocations []models.PaymentAllocation
+	if err := eps.db.Where("payment_id = ?", payment.ID).Order("id ASC").Find(&allocations).Error; err != nil {
+		return nil, fmt.Errorf("load existing customer receipt allocations: %w", err)
+	}
+
+	response := &PaymentWithJournalResponse{
+		Payment:     &payment,
+		Contact:     &payment.Contact,
+		CashBank:    payment.CashBank,
+		Allocations: allocations,
+		Summary: &PaymentProcessingSummary{
+			TotalAmount:         decimal.NewFromFloat(payment.Amount),
+			ProcessingTime:      "0s (idempotent retry)",
+			JournalEntryCreated: payment.JournalEntryID != nil,
+			AllocationsCreated:  len(allocations),
+			TransactionID:       payment.Code,
+		},
+		Success: true,
+		Message: fmt.Sprintf("Payment %s already exists for this receipt reference", payment.Code),
+	}
+	if strings.EqualFold(strings.TrimSpace(payment.Contact.Type), "CUSTOMER") {
+		allocatedAmount := 0.0
+		for _, allocation := range allocations {
+			if allocation.InvoiceID != nil {
+				allocatedAmount += allocation.AllocatedAmount
+			}
+		}
+		response.Settlement = &CustomerPaymentSettlementSummary{
+			Treatment:               normalizeCustomerSettlementTreatment(payment.SettlementTreatment),
+			InvoiceSettlementAmount: allocatedAmount,
+			Difference:              payment.SettlementDifference,
+			RoundingThreshold:       payment.RoundingThreshold,
+		}
+	}
+
 	return response, nil
 }
 
@@ -2424,11 +2687,23 @@ func (eps *EnhancedPaymentServiceWithJournal) applyCashBankMovement(
 	payment *models.Payment,
 	date time.Time,
 ) error {
+	if cashBank == nil || cashBank.ID == 0 {
+		return fmt.Errorf("cash/bank account is required for movement")
+	}
+
+	// Take the balance row lock before the invariant guard reads and rewrites
+	// its running totals. Callers normally already hold this lock, but keeping
+	// the invariant correct here makes this helper safe when reused elsewhere.
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(cashBank, cashBank.ID).Error; err != nil {
+		return fmt.Errorf("lock cash bank before movement: %w", err)
+	}
 	guard := NewCashBankCurrencyGuard(eps.db)
 	if err := guard.EnforceAfterTransaction(tx, cashBank.ID); err != nil {
 		return fmt.Errorf("failed to sync cash/bank state before movement: %w", err)
 	}
-	if err := tx.First(cashBank, cashBank.ID).Error; err != nil {
+	// The guard may have corrected balances from transaction history, so reload
+	// the locked row before calculating this receipt's delta.
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(cashBank, cashBank.ID).Error; err != nil {
 		return fmt.Errorf("reload cash bank before movement: %w", err)
 	}
 	normalizedCurrency := normalizeCashBankCurrency(cashBank.Currency)
@@ -2682,7 +2957,7 @@ func (eps *EnhancedPaymentServiceWithJournal) calculateReceivableSettlementBookA
 			}
 
 			var sale models.Sale
-			if err := tx.First(&sale, *alloc.InvoiceID).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *alloc.InvoiceID).Error; err != nil {
 				return 0, fmt.Errorf("invoice %d not found: %w", *alloc.InvoiceID, err)
 			}
 			if err := applySaleSettlement(&sale, alloc.Amount); err != nil {
@@ -2691,7 +2966,7 @@ func (eps *EnhancedPaymentServiceWithJournal) calculateReceivableSettlementBookA
 		}
 	} else if req.TargetInvoiceID != nil {
 		var sale models.Sale
-		if err := tx.First(&sale, *req.TargetInvoiceID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *req.TargetInvoiceID).Error; err != nil {
 			return 0, fmt.Errorf("invoice %d not found: %w", *req.TargetInvoiceID, err)
 		}
 		if err := applySaleSettlement(&sale, req.Amount); err != nil {
@@ -2734,7 +3009,7 @@ func (eps *EnhancedPaymentServiceWithJournal) applyStoredDraftAllocations(
 			}
 
 			var sale models.Sale
-			if err := tx.First(&sale, *allocation.InvoiceID).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *allocation.InvoiceID).Error; err != nil {
 				return nil, fmt.Errorf("invoice %d not found: %w", *allocation.InvoiceID, err)
 			}
 			if sale.CustomerID != payment.ContactID {
@@ -2866,7 +3141,7 @@ func (eps *EnhancedPaymentServiceWithJournal) reversePaymentAllocationEffects(
 	for _, allocation := range allocations {
 		if allocation.InvoiceID != nil && *allocation.InvoiceID > 0 {
 			var sale models.Sale
-			if err := tx.First(&sale, *allocation.InvoiceID).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *allocation.InvoiceID).Error; err != nil {
 				return fmt.Errorf("failed to load sale %d during payment reversal: %w", *allocation.InvoiceID, err)
 			}
 
@@ -2956,7 +3231,7 @@ func (eps *EnhancedPaymentServiceWithJournal) createPaymentAllocations(
 
 				// Validate invoice
 				var sale models.Sale
-				if err := tx.First(&sale, *alloc.InvoiceID).Error; err != nil {
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *alloc.InvoiceID).Error; err != nil {
 					return nil, fmt.Errorf("invoice %d not found: %w", *alloc.InvoiceID, err)
 				}
 				if sale.CustomerID != payment.ContactID {
@@ -3010,7 +3285,7 @@ func (eps *EnhancedPaymentServiceWithJournal) createPaymentAllocations(
 			// Legacy: single invoice allocation
 			log.Printf("📝 Processing single invoice allocation (legacy)")
 			var sale models.Sale
-			if err := tx.First(&sale, *req.TargetInvoiceID).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, *req.TargetInvoiceID).Error; err != nil {
 				return nil, fmt.Errorf("invoice not found: %w", err)
 			}
 
@@ -3171,7 +3446,7 @@ func (eps *EnhancedPaymentServiceWithJournal) createPaymentAllocations(
 // updateSaleOutstanding updates sale outstanding amount after payment allocation
 func (eps *EnhancedPaymentServiceWithJournal) updateSaleOutstanding(tx *gorm.DB, saleID uint, paidAmount float64) error {
 	var sale models.Sale
-	if err := tx.First(&sale, saleID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, saleID).Error; err != nil {
 		return fmt.Errorf("sale not found: %w", err)
 	}
 

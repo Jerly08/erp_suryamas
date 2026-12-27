@@ -36,6 +36,7 @@ import {
   FiDownload,
   FiTrash2,
   FiCopy,
+  FiCornerUpLeft,
 } from "react-icons/fi";
 import { Sale } from "@/services/salesService";
 import { useTranslation } from "@/hooks/useTranslation";
@@ -47,8 +48,10 @@ interface SalesTableProps {
   onViewDetails: (sale: Sale) => void;
   onEdit?: (sale: Sale) => void;
   onConfirm?: (sale: Sale) => void;
+  onCreateInvoice?: (sale: Sale) => void;
   onCancel?: (sale: Sale) => void;
   onPayment?: (sale: Sale) => void;
+  onCreateCreditNote?: (sale: Sale) => void;
   onPPh23Settlement?: (sale: Sale) => void;
   onDelete?: (sale: Sale) => void;
   onDownloadInvoice?: (sale: Sale) => void;
@@ -70,8 +73,10 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
   onViewDetails,
   onEdit,
   onConfirm,
+  onCreateInvoice,
   onCancel,
   onPayment,
+  onCreateCreditNote,
   onPPh23Settlement,
   onDelete,
   onDownloadInvoice,
@@ -89,20 +94,38 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
   const { t } = useTranslation();
   const displayTitle = title || t("sales.title");
 
-  const getWorkflowStatus = (status: string) => {
-    switch (status) {
-      case "PENDING":
-      case "CONFIRMED":
-        return "DRAFT";
-      case "OVERDUE":
-        return "INVOICED";
+  // Lifecycle status determines which workflow actions are available. Keep it
+  // verbatim: a confirmed sale must never be shown or treated as a draft.
+  const getWorkflowStatus = (status: Sale["status"]) => status;
+
+  const getDisplayStatus = (sale: Sale) =>
+    sale.settlement_status || sale.status;
+
+  const getDocumentTypeLabel = (type: Sale["type"]) => {
+    switch (type) {
+      case "QUOTATION":
+        return t("sales.form.quotation");
+      case "ORDER":
+        return t("sales.salesOrder");
+      case "INVOICE":
+        return t("sales.invoice");
       default:
-        return status;
+        return type;
     }
   };
 
-  const getDisplayStatus = (sale: Sale) =>
-    sale.settlement_status || getWorkflowStatus(sale.status);
+  const getDocumentTypeColor = (type: Sale["type"]) => {
+    switch (type) {
+      case "QUOTATION":
+        return "purple";
+      case "ORDER":
+        return "blue";
+      case "INVOICE":
+        return "green";
+      default:
+        return "gray";
+    }
+  };
 
   const getFulfillmentSummary = (sale: Sale) => {
     const items = sale.sale_items || sale.items || [];
@@ -183,10 +206,20 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
     switch (status?.toLowerCase()) {
       case "paid":
         return "green";
+      case "credited":
+        return "purple";
       case "partially_paid":
         return "orange";
       case "invoiced":
         return "blue";
+      case "confirmed":
+        return "purple";
+      case "completed":
+        return "green";
+      case "pending":
+        return "yellow";
+      case "overdue":
+        return "orange";
       case "draft":
         return "gray";
       case "cancelled":
@@ -236,6 +269,14 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                     fontWeight="bold"
                   >
                     {t("sales.table.code")}
+                  </Th>
+                  <Th
+                    color={textColor}
+                    borderColor={borderColor}
+                    fontSize="xs"
+                    fontWeight="bold"
+                  >
+                    {t("common.type").toUpperCase()}
                   </Th>
                   <Th
                     color={textColor}
@@ -324,6 +365,19 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                 {sales.map((sale, index) => {
                   const workflowStatus = getWorkflowStatus(sale.status);
                   const displayStatus = getDisplayStatus(sale);
+                  const hasPostedInvoice =
+                    !!sale.invoice_number ||
+                    ["INVOICED", "PARTIALLY_PAID", "PAID", "OVERDUE", "CREDITED"].includes(
+                      workflowStatus,
+                    );
+                  const canConfirmDocument =
+                    workflowStatus === "DRAFT" && sale.type !== "INVOICE";
+                  const canCreateInvoiceFromOrder =
+                    workflowStatus === "CONFIRMED" && sale.type === "ORDER";
+                  const canPostInvoice =
+                    sale.type === "INVOICE" &&
+                    (workflowStatus === "DRAFT" ||
+                      workflowStatus === "CONFIRMED");
                   const fulfillment = getFulfillmentSummary(sale);
                   const pphStatus = getSalePPhStatus(sale);
                   const canAddPPh23 =
@@ -338,6 +392,13 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                     !sale.pph23_settlement_date &&
                     workflowStatus !== "DRAFT" &&
                     workflowStatus !== "CANCELLED";
+                  const canCreateCreditNote =
+                    !!onCreateCreditNote &&
+                    sale.type === "INVOICE" &&
+                    ["INVOICED", "OVERDUE", "PARTIALLY_PAID"].includes(
+                      workflowStatus,
+                    ) &&
+                    sale.outstanding_amount > 0.005;
 
                   return (
                     <Tr
@@ -353,6 +414,18 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                         <Text fontWeight="medium" color="blue.600">
                           {sale.code}
                         </Text>
+                      </Td>
+                      <Td borderColor={borderColor} py={3}>
+                        <Badge
+                          colorScheme={getDocumentTypeColor(sale.type)}
+                          variant="subtle"
+                          px={2}
+                          py={1}
+                          borderRadius="md"
+                          fontSize="xs"
+                        >
+                          {getDocumentTypeLabel(sale.type)}
+                        </Badge>
                       </Td>
                       <Td borderColor={borderColor} py={3}>
                         <Text fontSize="sm" color={textColor}>
@@ -552,23 +625,53 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                                   {t("common.edit")}
                                 </MenuItem>
                               )}
-                            {workflowStatus === "DRAFT" &&
-                              canEdit &&
-                              onConfirm && (
-                                <MenuItem
-                                  icon={<FiCheck />}
-                                  onClick={() => {
-                                    console.log(
-                                      "Create Invoice clicked for sale:",
-                                      sale.id,
-                                    );
-                                    onConfirm(sale);
-                                  }}
-                                >
-                                  {t("sales.invoice")}
-                                </MenuItem>
-                              )}
-                            {workflowStatus === "INVOICED" &&
+                            {canConfirmDocument && onConfirm && (
+                              <MenuItem
+                                icon={<FiCheck />}
+                                onClick={() => {
+                                  console.log(
+                                    "Confirm Sale clicked for sale:",
+                                    sale.id,
+                                  );
+                                  onConfirm(sale);
+                                }}
+                              >
+                                {sale.type === "QUOTATION"
+                                  ? t("sales.detail.confirmQuotation")
+                                  : t("sales.detail.confirmSale")}
+                              </MenuItem>
+                            )}
+                            {canCreateInvoiceFromOrder && onCreateInvoice && (
+                              <MenuItem
+                                icon={<FiCheck />}
+                                onClick={() => {
+                                  console.log(
+                                    "Create Invoice clicked for sale:",
+                                    sale.id,
+                                  );
+                                  onCreateInvoice(sale);
+                                }}
+                              >
+                                {t("sales.detail.createInvoice")}
+                              </MenuItem>
+                            )}
+                            {canPostInvoice && onCreateInvoice && (
+                              <MenuItem
+                                icon={<FiCheck />}
+                                onClick={() => {
+                                  console.log(
+                                    "Post Invoice clicked for sale:",
+                                    sale.id,
+                                  );
+                                  onCreateInvoice(sale);
+                                }}
+                              >
+                                {t("sales.detail.postInvoice")}
+                              </MenuItem>
+                            )}
+                            {["INVOICED", "OVERDUE", "PARTIALLY_PAID"].includes(
+                              workflowStatus,
+                            ) &&
                               sale.outstanding_amount > 0 &&
                               canEdit &&
                               onPayment && (
@@ -579,6 +682,14 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                                 {t("purchases.payment.recordPayment")}
                               </MenuItem>
                               )}
+                            {canCreateCreditNote && (
+                              <MenuItem
+                                icon={<FiCornerUpLeft />}
+                                onClick={() => onCreateCreditNote?.(sale)}
+                              >
+                                {t("sales.creditNote.create")}
+                              </MenuItem>
+                            )}
                             {canEdit && (canAddPPh23 || canPostPPh23) && (
                               <MenuItem
                                 icon={canAddPPh23 ? <FiDollarSign /> : <FiCheck />}
@@ -589,8 +700,9 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                                   : "Posting PPh23"}
                               </MenuItem>
                             )}
-                            {canEdit &&
-                              workflowStatus !== "PAID" &&
+                            {workflowStatus !== "PAID" &&
+                              workflowStatus !== "CREDITED" &&
+                              workflowStatus !== "COMPLETED" &&
                               workflowStatus !== "CANCELLED" &&
                               onCancel && (
                                 <MenuItem
@@ -601,7 +713,7 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                                 </MenuItem>
                               )}
                             {onDownloadInvoice &&
-                              workflowStatus !== "DRAFT" &&
+                              hasPostedInvoice &&
                               workflowStatus !== "CANCELLED" && (
                                 <MenuItem
                                   icon={<FiDownload />}
@@ -618,8 +730,10 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                               )}
                             {/* Create Receipt visible when fully paid */}
                             {onCreateReceipt &&
+                              hasPostedInvoice &&
                               (workflowStatus === "PAID" ||
-                                sale.outstanding_amount === 0) && (
+                                (sale.outstanding_amount === 0 &&
+                                  workflowStatus !== "CREDITED")) && (
                                 <MenuItem
                                   icon={<FiDownload />}
                                   onClick={() => {
@@ -655,7 +769,12 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                             )}
 
                             {/* Fallback if no actions available */}
-                            {!canEdit && !canDelete && !onDownloadInvoice && (
+                            {!canEdit &&
+                              !canDelete &&
+                              !onConfirm &&
+                              !onCreateInvoice &&
+                              !onCancel &&
+                              !onDownloadInvoice && (
                               <>
                                 <MenuDivider />
                                 <MenuItem

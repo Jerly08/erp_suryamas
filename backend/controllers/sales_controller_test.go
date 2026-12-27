@@ -50,6 +50,56 @@ func TestMapSaleWriteErrorClassifiesMissingFulfillmentSchema(t *testing.T) {
 	}
 }
 
+func TestMapSaleWriteErrorClassifiesCancellationBusinessRules(t *testing.T) {
+	testCases := []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "financially posted sale",
+			err:  errors.New("penjualan SO-001 berstatus PAID sudah memasuki siklus finansial dan tidak dapat dibatalkan; gunakan credit note atau reversal terkontrol agar jurnal, stok, dan pembayaran tetap tercatat"),
+		},
+		{
+			name: "order with active child invoice",
+			err:  errors.New("sales order SO-002 tidak dapat dibatalkan karena sudah memiliki invoice aktif; batalkan atau koreksi invoice melalui credit note/reversal terlebih dahulu"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, message, validationErrors, context, handled := mapSaleWriteError(tc.err)
+
+			if !handled {
+				t.Fatal("expected cancellation business rule to be handled")
+			}
+			if status != http.StatusBadRequest {
+				t.Fatalf("expected status %d, got %d", http.StatusBadRequest, status)
+			}
+			if message != "Pembatalan penjualan tidak diizinkan" {
+				t.Fatalf("unexpected message: %s", message)
+			}
+			if validationErrors != nil {
+				t.Fatalf("expected no validation errors, got %#v", validationErrors)
+			}
+			if context["details"] != tc.err.Error() {
+				t.Fatalf("expected safe business-rule details, got %#v", context)
+			}
+		})
+	}
+}
+
+func TestSendSaleWriteErrorReturnsBadRequestForCancellationBusinessRule(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+
+	sendSaleWriteError(ctx, errors.New("sales order SO-003 tidak dapat dibatalkan karena sudah memiliki invoice aktif"))
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestConvertConfirmedSaleToCreditRejectsNonFinanceManager(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()

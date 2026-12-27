@@ -23,34 +23,41 @@ type Payment struct {
 	ForexGainLossType   string    `json:"forex_gain_loss_type" gorm:"size:10"`
 	// LegacyNonInvoiceEligible is calculated by the payment service. It is never
 	// persisted and only exposes the narrowly-scoped compatibility action to Accounting.
-	LegacyNonInvoiceEligible bool       `json:"legacy_non_invoice_eligible" gorm:"-"`
-	Method                   string     `json:"method" gorm:"size:20"` // CASH, BANK_TRANSFER, CHECK, etc.
-	Reference                string     `json:"reference" gorm:"size:50"`
-	Status                   string     `json:"status" gorm:"size:20"`             // DRAFT, COMPLETED, FAILED, REVERSED (PENDING is legacy transitional data)
-	PaymentType              string     `json:"payment_type" gorm:"size:30;index"` // REGULAR, TAX_PPN, TAX_PPN_INPUT, TAX_PPN_OUTPUT
-	ExpenseAccountID         *uint      `json:"expense_account_id" gorm:"index"`
-	CashBankID               *uint      `json:"cash_bank_id" gorm:"index"`
-	CashBankCode             string     `json:"cash_bank_code" gorm:"size:50"`
-	CashBankName             string     `json:"cash_bank_name" gorm:"size:120"`
-	CashBankCurrency         string     `json:"cash_bank_currency" gorm:"size:5"`
-	CashBankGLAccountID      *uint      `json:"cash_bank_gl_account_id" gorm:"index"`
-	CashBankGLAccountCode    string     `json:"cash_bank_gl_account_code" gorm:"size:20"`
-	CashBankGLAccountName    string     `json:"cash_bank_gl_account_name" gorm:"size:120"`
-	ApprovalStage            string     `json:"approval_stage" gorm:"size:30;index"`
-	RequireDirectorApproval  bool       `json:"require_director_approval" gorm:"not null;default:false"`
-	FinanceManagerApprovedBy *uint      `json:"finance_manager_approved_by" gorm:"index"`
-	FinanceManagerApprovedAt *time.Time `json:"finance_manager_approved_at"`
-	DirectorApprovedBy       *uint      `json:"director_approved_by" gorm:"index"`
-	DirectorApprovedAt       *time.Time `json:"director_approved_at"`
-	AccountingReviewedBy     *uint      `json:"accounting_reviewed_by" gorm:"index"`
-	AccountingReviewedAt     *time.Time `json:"accounting_reviewed_at"`
-	ApprovedBy               *uint      `json:"approved_by" gorm:"index"`
-	ApprovedAt               *time.Time `json:"approved_at"`
-	RejectedBy               *uint      `json:"rejected_by" gorm:"index"`
-	RejectedAt               *time.Time `json:"rejected_at"`
-	RejectionReason          string     `json:"rejection_reason" gorm:"type:text"`
-	Notes                    string     `json:"notes" gorm:"type:text"`
-	JournalEntryID           *uint      `json:"journal_entry_id" gorm:"index"` // Link to SSOT journal entry
+	LegacyNonInvoiceEligible bool   `json:"legacy_non_invoice_eligible" gorm:"-"`
+	Method                   string `json:"method" gorm:"size:20"` // CASH, BANK_TRANSFER, CHECK, etc.
+	Reference                string `json:"reference" gorm:"size:50"`
+	// CustomerReceiptReferenceKey is the normalized external receipt reference
+	// for customer payments created through the integrated settlement flow. It
+	// is intentionally separate from Reference because draft allocations add an
+	// internal marker to Reference while awaiting approval. PostgreSQL protects
+	// this key with a partial unique index so a delivery retry cannot create a
+	// second active receipt for the same customer.
+	CustomerReceiptReferenceKey string     `json:"-" gorm:"column:customer_receipt_reference_key;size:100;index"`
+	Status                      string     `json:"status" gorm:"size:20"`             // DRAFT, COMPLETED, FAILED, REVERSED (PENDING is legacy transitional data)
+	PaymentType                 string     `json:"payment_type" gorm:"size:30;index"` // REGULAR, TAX_PPN, TAX_PPN_INPUT, TAX_PPN_OUTPUT
+	ExpenseAccountID            *uint      `json:"expense_account_id" gorm:"index"`
+	CashBankID                  *uint      `json:"cash_bank_id" gorm:"index"`
+	CashBankCode                string     `json:"cash_bank_code" gorm:"size:50"`
+	CashBankName                string     `json:"cash_bank_name" gorm:"size:120"`
+	CashBankCurrency            string     `json:"cash_bank_currency" gorm:"size:5"`
+	CashBankGLAccountID         *uint      `json:"cash_bank_gl_account_id" gorm:"index"`
+	CashBankGLAccountCode       string     `json:"cash_bank_gl_account_code" gorm:"size:20"`
+	CashBankGLAccountName       string     `json:"cash_bank_gl_account_name" gorm:"size:120"`
+	ApprovalStage               string     `json:"approval_stage" gorm:"size:30;index"`
+	RequireDirectorApproval     bool       `json:"require_director_approval" gorm:"not null;default:false"`
+	FinanceManagerApprovedBy    *uint      `json:"finance_manager_approved_by" gorm:"index"`
+	FinanceManagerApprovedAt    *time.Time `json:"finance_manager_approved_at"`
+	DirectorApprovedBy          *uint      `json:"director_approved_by" gorm:"index"`
+	DirectorApprovedAt          *time.Time `json:"director_approved_at"`
+	AccountingReviewedBy        *uint      `json:"accounting_reviewed_by" gorm:"index"`
+	AccountingReviewedAt        *time.Time `json:"accounting_reviewed_at"`
+	ApprovedBy                  *uint      `json:"approved_by" gorm:"index"`
+	ApprovedAt                  *time.Time `json:"approved_at"`
+	RejectedBy                  *uint      `json:"rejected_by" gorm:"index"`
+	RejectedAt                  *time.Time `json:"rejected_at"`
+	RejectionReason             string     `json:"rejection_reason" gorm:"type:text"`
+	Notes                       string     `json:"notes" gorm:"type:text"`
+	JournalEntryID              *uint      `json:"journal_entry_id" gorm:"index"` // Link to SSOT journal entry
 	// Settlement fields keep the commercial invoice immutable when the actual
 	// bank receipt differs from the invoice balance.  A positive difference is
 	// normally recorded as customer advance; a small approved difference may be

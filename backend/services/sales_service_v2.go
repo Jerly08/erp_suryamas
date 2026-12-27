@@ -64,6 +64,22 @@ func NewSalesServiceV2(
 	}
 }
 
+// normalizeSaleDocumentType keeps all entry points aligned with the persisted
+// enum. A couple of historical API aliases are accepted so existing clients do
+// not start failing when the database integrity guard is enabled.
+func normalizeSaleDocumentType(raw string) (string, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case models.SaleTypeQuotation, "QUOTE":
+		return models.SaleTypeQuotation, nil
+	case models.SaleTypeOrder, "SALES_ORDER":
+		return models.SaleTypeOrder, nil
+	case models.SaleTypeInvoice, "SALE":
+		return models.SaleTypeInvoice, nil
+	default:
+		return "", fmt.Errorf("tipe dokumen penjualan harus QUOTATION, ORDER, atau INVOICE")
+	}
+}
+
 func normalizeSaleItemProductName(item *models.SaleItemRequest) string {
 	if item == nil {
 		return ""
@@ -326,6 +342,12 @@ func (s *SalesServiceV2) syncStockAlertsForProducts(productIDs map[uint]struct{}
 
 // CreateSale creates a new sale
 func (s *SalesServiceV2) CreateSale(request models.SaleCreateRequest, userID uint) (*models.Sale, error) {
+	documentType, err := normalizeSaleDocumentType(request.Type)
+	if err != nil {
+		return nil, err
+	}
+	request.Type = documentType
+
 	// Start transaction
 	tx := s.db.Begin()
 	defer func() {
@@ -434,9 +456,13 @@ func (s *SalesServiceV2) CreateSale(request models.SaleCreateRequest, userID uin
 		Currency:        getOrDefaultStr(request.Currency, "IDR"),
 		ExchangeRate:    getOrDefault(request.ExchangeRate, 1.0),
 		DiscountPercent: request.DiscountPercent,
-		PPNPercent:      *ppnPercent,
-		PPhPercent:      request.PPhPercent,
-		PPhType:         request.PPhType,
+		// Keep the operator-entered rate separate from the effective rate that
+		// may later include an automatic header promotion.
+		ManualDiscountPercent:  request.DiscountPercent,
+		PromotionSelectionCode: strings.ToUpper(strings.TrimSpace(request.PromotionCode)),
+		PPNPercent:             *ppnPercent,
+		PPhPercent:             request.PPhPercent,
+		PPhType:                request.PPhType,
 		// Enhanced tax fields
 		PPNRate:             *ppnPercent,
 		OtherTaxAdditions:   request.OtherTaxAdditions,
@@ -549,6 +575,7 @@ func (s *SalesServiceV2) CreateSale(request models.SaleCreateRequest, userID uin
 		// Calculate item totals
 		lineTotal := float64(item.Quantity) * item.UnitPrice
 		discountAmount := lineTotal * (item.DiscountPercent / 100)
+		item.ManualDiscountAmount = roundPromotionMoney(discountAmount)
 		item.DiscountAmount = discountAmount
 		item.LineTotal = lineTotal - discountAmount
 
@@ -564,6 +591,14 @@ func (s *SalesServiceV2) CreateSale(request models.SaleCreateRequest, userID uin
 		applySaleItemFulfillmentSnapshot(&item, fulfillmentSnapshot)
 
 		sale.SaleItems = append(sale.SaleItems, item)
+	}
+
+	// Promotions are calculated server-side from the active local catalogue so
+	// the same commercial rules apply regardless of whether Sales is entered
+	// from this UI or a future API client. No Accurate call is involved.
+	if err := s.applyPromotionsToDraftSale(tx, sale, request); err != nil {
+		tx.Rollback()
+		return nil, fmt.Errorf("failed to apply sales promotion: %w", err)
 	}
 
 	applyCalculatedSalesAmounts(sale, sale.SaleItems)
@@ -645,6 +680,10 @@ func (s *SalesServiceV2) UpdateSale(saleID uint, request models.SaleUpdateReques
 			tx.Rollback()
 			return nil, fmt.Errorf("tidak bisa mengubah customer pada penjualan yang sudah difakturkan")
 		}
+		if request.Date != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("tidak bisa mengubah tanggal pada penjualan yang sudah difakturkan")
+		}
 		if request.Items != nil {
 			tx.Rollback()
 			return nil, fmt.Errorf("tidak bisa mengubah item pada penjualan yang sudah difakturkan")
@@ -652,6 +691,10 @@ func (s *SalesServiceV2) UpdateSale(saleID uint, request models.SaleUpdateReques
 		if request.DiscountPercent != nil {
 			tx.Rollback()
 			return nil, fmt.Errorf("tidak bisa mengubah diskon pada penjualan yang sudah difakturkan")
+		}
+		if request.PromotionCode != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("tidak bisa mengubah sales promotion pada penjualan yang sudah difakturkan")
 		}
 		if request.PPNPercent != nil || request.PPNRate != nil || request.PPhPercent != nil || request.PPhType != nil {
 			tx.Rollback()
@@ -758,6 +801,14 @@ func (s *SalesServiceV2) UpdateSale(saleID uint, request models.SaleUpdateReques
 	}
 
 	// === DRAFT-ONLY: Full edit allowed below ===
+	// These fields participate in promotion eligibility or the promotion base.
+	// A draft must be re-evaluated whenever one changes, even when the caller
+	// does not replace the item collection.
+	promotionInputsChanged := request.Items != nil ||
+		request.CustomerID != nil ||
+		request.Date != nil ||
+		request.PromotionCode != nil ||
+		request.DiscountPercent != nil
 
 	// Update fields if provided
 	if request.CustomerID != nil {
@@ -821,7 +872,15 @@ func (s *SalesServiceV2) UpdateSale(saleID uint, request models.SaleUpdateReques
 
 	// Update other fields
 	if request.DiscountPercent != nil {
-		sale.DiscountPercent = *request.DiscountPercent
+		sale.ManualDiscountPercent = clampPromotionPercent(*request.DiscountPercent)
+		// Keep the legacy display field coherent until the evaluator writes the
+		// final effective rate below.
+		sale.DiscountPercent = sale.ManualDiscountPercent
+	}
+	if request.PromotionCode != nil {
+		// An empty value explicitly clears a prior campaign selection and allows
+		// all currently eligible, stackable promotions to be evaluated.
+		sale.PromotionSelectionCode = strings.ToUpper(strings.TrimSpace(*request.PromotionCode))
 	}
 	if request.PaymentTerms != nil {
 		sale.PaymentTerms = *request.PaymentTerms
@@ -963,6 +1022,7 @@ func (s *SalesServiceV2) UpdateSale(saleID uint, request models.SaleUpdateReques
 			// Calculate item totals
 			lineTotal := float64(item.Quantity) * item.UnitPrice
 			discountAmount := lineTotal * (item.DiscountPercent / 100)
+			item.ManualDiscountAmount = roundPromotionMoney(discountAmount)
 			item.DiscountAmount = discountAmount
 			item.LineTotal = lineTotal - discountAmount
 
@@ -984,14 +1044,33 @@ func (s *SalesServiceV2) UpdateSale(saleID uint, request models.SaleUpdateReques
 			sale.SaleItems = append(sale.SaleItems, item)
 		}
 
-		applyCalculatedSalesAmounts(&sale, sale.SaleItems)
+	}
 
+	if promotionInputsChanged {
+		promotionRequest := salePromotionRecalculationRequest(&sale, request.Items)
+		if err := s.applyPromotionsToDraftSale(tx, &sale, promotionRequest); err != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("failed to reapply sales promotion: %w", err)
+		}
+	}
+
+	applyCalculatedSalesAmounts(&sale, sale.SaleItems)
+	if request.Items != nil {
 		log.Printf("📊 [UPDATE] TotalAmount=%.2f, Outstanding=%.2f", sale.TotalAmount, sale.OutstandingAmount)
 	} else {
-		applyCalculatedSalesAmounts(&sale, sale.SaleItems)
-
 		log.Printf("📊 [UPDATE-TAX-ONLY] TaxableAmt=%.2f, PPh23=%.2f, Deductions=%.2f, TotalAmount=%.2f",
 			sale.TaxableAmount, sale.PPh23Amount, sale.TotalTaxDeductions, sale.TotalAmount)
+	}
+
+	// GORM's ordinary Save on the parent only upserts association foreign keys;
+	// it does not reliably persist changed fields on pre-existing SaleItems.
+	// Promotion re-evaluation mutates those fields even for a date/customer-only
+	// edit, so save the item snapshots explicitly before saving the header.
+	if promotionInputsChanged && len(sale.SaleItems) > 0 {
+		if err := tx.Save(&sale.SaleItems).Error; err != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("failed to update sale items: %v", err)
+		}
 	}
 
 	// Save updated sale
@@ -1075,7 +1154,7 @@ func (s *SalesServiceV2) ConvertConfirmedSaleToCredit(
 		if strings.TrimSpace(sale.InvoiceNumber) != "" {
 			return fmt.Errorf("penjualan ini sudah memiliki invoice; gunakan koreksi transaksi terposting agar riwayat audit tetap aman")
 		}
-		if err := s.ensureConfirmedSaleHasNoFinancialTrail(tx, &sale); err != nil {
+		if err := s.ensureSaleHasNoFinancialTrail(tx, &sale); err != nil {
 			return err
 		}
 		if request.DueDate.Before(sale.Date) {
@@ -1113,9 +1192,13 @@ func (s *SalesServiceV2) ConvertConfirmedSaleToCredit(
 	return s.GetSaleByID(converted.ID)
 }
 
-func (s *SalesServiceV2) ensureConfirmedSaleHasNoFinancialTrail(tx *gorm.DB, sale *models.Sale) error {
+// ensureSaleHasNoFinancialTrail prevents an in-place change to a sale once it
+// has left an auditable financial trail.  Posted sales must be corrected through
+// a credit note or a controlled reversal instead of deleting journals, payments,
+// cash/bank movements, or stock history.
+func (s *SalesServiceV2) ensureSaleHasNoFinancialTrail(tx *gorm.DB, sale *models.Sale) error {
 	if sale == nil {
-		return fmt.Errorf("konversi penjualan kredit memerlukan transaksi yang valid")
+		return fmt.Errorf("transaksi penjualan tidak valid")
 	}
 
 	var count int64
@@ -1149,6 +1232,52 @@ func (s *SalesServiceV2) ensureConfirmedSaleHasNoFinancialTrail(tx *gorm.DB, sal
 	}
 	if count > 0 {
 		return fmt.Errorf("penjualan ini sudah memiliki mutasi kas/bank; gunakan koreksi transaksi terposting agar riwayat audit tetap aman")
+	}
+
+	return nil
+}
+
+func isFinanciallyPostedSaleStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case models.SaleStatusInvoiced,
+		models.SaleStatusPaid,
+		models.SaleStatusOverdue,
+		models.SaleStatusPartiallyPaid,
+		models.SaleStatusCredited:
+		return true
+	default:
+		return false
+	}
+}
+
+func cannotCancelFinanciallyPostedSaleError(sale *models.Sale) error {
+	if sale == nil {
+		return fmt.Errorf("transaksi penjualan tidak valid")
+	}
+
+	return fmt.Errorf(
+		"penjualan %s berstatus %s sudah memasuki siklus finansial dan tidak dapat dibatalkan; gunakan credit note atau reversal terkontrol agar jurnal, stok, dan pembayaran tetap tercatat",
+		sale.Code,
+		sale.Status,
+	)
+}
+
+func ensureSalesOrderHasNoActiveChildInvoice(tx *gorm.DB, sale *models.Sale) error {
+	if sale == nil || !strings.EqualFold(strings.TrimSpace(sale.Type), models.SaleTypeOrder) {
+		return nil
+	}
+
+	var childInvoiceCount int64
+	if err := tx.Model(&models.Sale{}).
+		Where("source_order_id = ? AND type = ? AND status <> ?", sale.ID, models.SaleTypeInvoice, models.SaleStatusCancelled).
+		Count(&childInvoiceCount).Error; err != nil {
+		return fmt.Errorf("failed to check child invoices for sales order: %w", err)
+	}
+	if childInvoiceCount > 0 {
+		return fmt.Errorf(
+			"sales order %s tidak dapat dibatalkan karena sudah memiliki invoice aktif; batalkan atau koreksi invoice melalui credit note/reversal terlebih dahulu",
+			sale.Code,
+		)
 	}
 
 	return nil
@@ -1198,7 +1327,136 @@ func (s *SalesServiceV2) ConfirmSale(saleID uint, userID uint) (*models.Sale, er
 	return &sale, nil
 }
 
-// CreateInvoice changes sale status to INVOICED and generates invoice number
+// cloneSaleItemForInvoice creates a new line for an invoice without carrying
+// operational allocations or persisted lifecycle state from its source order.
+func cloneSaleItemForInvoice(source models.SaleItem, invoiceID uint) models.SaleItem {
+	item := source
+	item.ID = 0
+	item.SaleID = invoiceID
+	item.CreatedAt = time.Time{}
+	item.UpdatedAt = time.Time{}
+	item.DeletedAt = gorm.DeletedAt{}
+	item.Sale = models.Sale{}
+	item.Product = models.Product{}
+	item.RevenueAccount = models.Account{}
+	item.TaxAccount = nil
+	item.Allocations = nil
+	return item
+}
+
+func cloneSalePaymentScheduleForInvoice(source models.SalePaymentSchedule, invoiceID uint) models.SalePaymentSchedule {
+	schedule := source
+	schedule.ID = 0
+	schedule.SaleID = invoiceID
+	schedule.PaidAmount = 0
+	schedule.Outstanding = 0
+	schedule.Status = "PENDING"
+	schedule.CreatedAt = time.Time{}
+	schedule.UpdatedAt = time.Time{}
+	schedule.DeletedAt = gorm.DeletedAt{}
+	schedule.Sale = models.Sale{}
+	return schedule
+}
+
+// createInvoiceDocumentFromSalesOrder creates a distinct financial document for
+// a confirmed Sales Order. It deliberately does not mutate the order into an
+// invoice, so stock, journals, payments, and document numbering remain tied to
+// the invoice while the commercial source document stays auditable.
+func (s *SalesServiceV2) createInvoiceDocumentFromSalesOrder(tx *gorm.DB, order *models.Sale) (*models.Sale, error) {
+	if order == nil || order.ID == 0 {
+		return nil, fmt.Errorf("sales order is required")
+	}
+
+	if order.Status != models.SaleStatusConfirmed {
+		return nil, fmt.Errorf("only CONFIRMED sales orders can be invoiced (current status: %s)", order.Status)
+	}
+
+	var activeInvoiceCount int64
+	if err := tx.Model(&models.Sale{}).
+		Where("source_order_id = ? AND type = ? AND status <> ?", order.ID, models.SaleTypeInvoice, models.SaleStatusCancelled).
+		Count(&activeInvoiceCount).Error; err != nil {
+		return nil, fmt.Errorf("failed to check existing sales order invoices: %w", err)
+	}
+	if activeInvoiceCount > 0 {
+		return nil, fmt.Errorf("sales order %s already has an active invoice", order.Code)
+	}
+
+	invoiceCode := ""
+	var err error
+	if s.settingsService != nil {
+		invoiceCode, err = s.settingsService.GetNextSalesNumber()
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate invoice sales code: %w", err)
+		}
+	} else {
+		// This only supports lightweight service construction in legacy tests.
+		// Production always supplies SettingsService, which serializes numbering.
+		invoiceCode = s.generateSaleCode()
+	}
+
+	sourceOrderID := order.ID
+	invoice := *order
+	invoice.ID = 0
+	invoice.Code = invoiceCode
+	invoice.Type = models.SaleTypeInvoice
+	invoice.Status = models.SaleStatusDraft
+	invoice.SourceOrderID = &sourceOrderID
+	invoice.InvoiceNumber = ""
+	invoice.QuotationNumber = ""
+	invoice.PaidAmount = 0
+	invoice.OutstandingAmount = 0
+	invoice.SettlementStatus = ""
+	invoice.PPh23SettlementDate = nil
+	invoice.PPh23SettlementReference = ""
+	invoice.PPh23SettlementNotes = ""
+	invoice.PPh23SettlementJournalEntryID = nil
+	invoice.PPh23SettlementUserID = nil
+	invoice.CreatedAt = time.Time{}
+	invoice.UpdatedAt = time.Time{}
+	invoice.DeletedAt = gorm.DeletedAt{}
+	invoice.Customer = models.Contact{}
+	invoice.User = models.User{}
+	invoice.SalesPerson = nil
+	invoice.InvoiceType = nil
+	invoice.Project = nil
+	invoice.SourceOrder = nil
+	invoice.SaleItems = nil
+	invoice.PaymentSchedules = nil
+	invoice.SalePayments = nil
+	invoice.SaleReturns = nil
+	invoice.ReceivableAccount = nil
+
+	if err := tx.Omit(clause.Associations).Create(&invoice).Error; err != nil {
+		return nil, fmt.Errorf("failed to create invoice from sales order: %w", err)
+	}
+
+	items := make([]models.SaleItem, 0, len(order.SaleItems))
+	for _, sourceItem := range order.SaleItems {
+		items = append(items, cloneSaleItemForInvoice(sourceItem, invoice.ID))
+	}
+	if len(items) > 0 {
+		if err := tx.Omit(clause.Associations).Create(&items).Error; err != nil {
+			return nil, fmt.Errorf("failed to copy sales order items to invoice: %w", err)
+		}
+	}
+
+	schedules := make([]models.SalePaymentSchedule, 0, len(order.PaymentSchedules))
+	for _, sourceSchedule := range order.PaymentSchedules {
+		schedules = append(schedules, cloneSalePaymentScheduleForInvoice(sourceSchedule, invoice.ID))
+	}
+	if len(schedules) > 0 {
+		if err := tx.Omit(clause.Associations).Create(&schedules).Error; err != nil {
+			return nil, fmt.Errorf("failed to copy sales order payment schedules to invoice: %w", err)
+		}
+	}
+
+	invoice.SaleItems = items
+	invoice.PaymentSchedules = schedules
+	return &invoice, nil
+}
+
+// CreateInvoice posts a direct Invoice or creates and posts a child Invoice for
+// a confirmed Sales Order. A quotation is never posted as a financial document.
 func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, error) {
 	tx := s.db.Begin()
 	defer func() {
@@ -1208,27 +1466,51 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 	}()
 
 	var sale models.Sale
-	if err := tx.Preload("Customer").Preload("SaleItems").First(&sale, saleID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Preload("Customer").
+		Preload("SaleItems").
+		Preload("PaymentSchedules", func(db *gorm.DB) *gorm.DB { return db.Order("sequence ASC") }).
+		First(&sale, saleID).Error; err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("sale not found")
 	}
 
-	// ✅ CRITICAL FIX: Prevent duplicate invoice creation
-	// Check if invoice already created (has invoice number or status is INVOICED/PAID)
 	if err := CheckClosedPeriod(tx, sale.Date); err != nil {
 		tx.Rollback()
 		return nil, err
 	}
 
-	if sale.InvoiceNumber != "" || sale.Status == "INVOICED" || sale.Status == "PAID" {
-		tx.Rollback()
-		return nil, fmt.Errorf("invoice already created for this sale (Invoice #%s, Status: %s)",
-			sale.InvoiceNumber, sale.Status)
+	// Older records may predate the document-type field. Treat those as direct
+	// invoices for backward compatibility, then persist the normalized value
+	// together with the posting update below.
+	sale.Type = strings.ToUpper(strings.TrimSpace(sale.Type))
+	if sale.Type == "" {
+		sale.Type = models.SaleTypeInvoice
 	}
 
-	if sale.Status != "CONFIRMED" && sale.Status != "DRAFT" {
+	var sourceOrderID uint
+	switch sale.Type {
+	case models.SaleTypeOrder:
+		sourceOrderID = sale.ID
+		invoice, err := s.createInvoiceDocumentFromSalesOrder(tx, &sale)
+		if err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+		sale = *invoice
+	case models.SaleTypeInvoice:
+		if sale.InvoiceNumber != "" || isFinanciallyPostedSaleStatus(sale.Status) {
+			tx.Rollback()
+			return nil, fmt.Errorf("invoice already created for this sale (Invoice #%s, Status: %s)",
+				sale.InvoiceNumber, sale.Status)
+		}
+		if sale.Status != models.SaleStatusConfirmed && sale.Status != models.SaleStatusDraft {
+			tx.Rollback()
+			return nil, fmt.Errorf("only DRAFT or CONFIRMED invoices can be posted (current status: %s)", sale.Status)
+		}
+	default:
 		tx.Rollback()
-		return nil, fmt.Errorf("only DRAFT or CONFIRMED sales can be invoiced (current status: %s)", sale.Status)
+		return nil, fmt.Errorf("%s must be converted to a sales order or direct invoice before posting", strings.ToLower(sale.Type))
 	}
 
 	log.Printf("ðŸ” Recalculating fulfillment snapshot before invoice for Sale #%d", sale.ID)
@@ -1308,7 +1590,7 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 	}
 
 	// Generate invoice number using new service
-	if sale.InvoiceTypeID != nil {
+	if sale.InvoiceTypeID != nil && s.invoiceNumberService != nil {
 		log.Printf("🔧 Generating invoice number for sale #%d with invoice type ID: %d", sale.ID, *sale.InvoiceTypeID)
 		invoiceResp, err := s.invoiceNumberService.GenerateInvoiceNumber(*sale.InvoiceTypeID, sale.Date)
 		if err != nil {
@@ -1322,7 +1604,7 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 	} else {
 		// Fallback to old method if no invoice type specified
 		log.Printf("⚠️ No invoice type specified for sale #%d, using fallback method", sale.ID)
-		sale.InvoiceNumber = s.generateInvoiceNumber()
+		sale.InvoiceNumber = s.generateInvoiceNumber(tx)
 		log.Printf("📄 Generated fallback invoice number: %s", sale.InvoiceNumber)
 	}
 
@@ -1515,6 +1797,27 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 		}
 	}
 
+	// The source order is completed only after the child invoice, its journal,
+	// and any stock movements have all been prepared successfully in this same
+	// transaction. This prevents the order from being offered for invoicing a
+	// second time without turning it into a financial document itself.
+	if sourceOrderID != 0 {
+		result := tx.Model(&models.Sale{}).
+			Where("id = ? AND status = ?", sourceOrderID, models.SaleStatusConfirmed).
+			Updates(map[string]interface{}{
+				"status":     models.SaleStatusCompleted,
+				"updated_at": time.Now(),
+			})
+		if result.Error != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("failed to complete source sales order: %w", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			tx.Rollback()
+			return nil, fmt.Errorf("source sales order changed while creating invoice; please retry")
+		}
+	}
+
 	if err := tx.Commit().Error; err != nil {
 		return nil, fmt.Errorf("failed to commit transaction: %v", err)
 	}
@@ -1536,198 +1839,236 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 
 // ProcessPayment records a payment for the sale
 func (s *SalesServiceV2) ProcessPayment(saleID uint, paymentRequest models.SalePaymentRequest, userID uint) (*models.SalePayment, error) {
-	tx := s.db.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
-	var sale models.Sale
-	if err := tx.First(&sale, saleID).Error; err != nil {
-		tx.Rollback()
+	if saleID == 0 {
 		return nil, fmt.Errorf("sale not found")
 	}
 
-	// Only allow payment for INVOICED sales
-	if sale.Status != "INVOICED" && sale.Status != "PAID" {
-		tx.Rollback()
-		return nil, fmt.Errorf("payment can only be made for INVOICED sales")
-	}
+	// References are the caller supplied idempotency keys. Preserve their
+	// display casing, but normalize whitespace and compare case-insensitively
+	// below so a retry cannot create a second receipt or journal.
+	paymentRequest.Reference = strings.TrimSpace(paymentRequest.Reference)
+	referenceKey := strings.ToUpper(paymentRequest.Reference)
 
-	// ✅ ACCOUNTING GUARD: Prevent over-payment (piutang tidak boleh negatif)
-	// If sale is already fully paid, reject
-	if sale.OutstandingAmount <= 0 {
-		tx.Rollback()
-		return nil, fmt.Errorf("penjualan ini sudah lunas (outstanding: Rp 0), tidak bisa menerima pembayaran lagi")
-	}
+	var processedPayment models.SalePayment
+	var createdNewPayment bool
+	var projectID uint
 
-	// Cap payment amount to outstanding to prevent negative receivables
-	actualAmount := paymentRequest.Amount
-	if actualAmount > sale.OutstandingAmount {
-		log.Printf("⚠️ [OVER-PAY] Payment amount %.2f exceeds outstanding %.2f for Sale #%d. Capping to outstanding.",
-			actualAmount, sale.OutstandingAmount, sale.ID)
-		actualAmount = sale.OutstandingAmount
-	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var sale models.Sale
+		// The sales row is the serialization point for all receipts belonging to
+		// one invoice. On PostgreSQL this is SELECT ... FOR UPDATE, so a
+		// concurrent receipt waits and then re-reads the latest outstanding
+		// balance before it can create any records.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, saleID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("sale not found")
+			}
+			return fmt.Errorf("failed to lock sale for payment: %w", err)
+		}
 
-	bankCurrency := "IDR"
-	bankExchangeRate := 1.0
-	bankNativeAmount := actualAmount
-	bankBookAmountIDR := actualAmount
-	receivableSettlementBookIDR, _, err := calculateSaleReceivableSettlementBookAmount(&sale, actualAmount, paymentRequest.ExchangeRate)
+		// Resolve an existing active receipt while the sale remains locked. This
+		// makes network retries idempotent and ensures they do not create a
+		// second SalePayment, journal, or cash/bank transaction. A cancelled or
+		// soft-deleted payment deliberately does not reserve the reference.
+		if referenceKey != "" {
+			var existingPayment models.SalePayment
+			existingPaymentErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where(`sale_id = ? AND deleted_at IS NULL AND UPPER(TRIM(reference)) = ? AND (status IS NULL OR UPPER(TRIM(status)) <> ?)`,
+					sale.ID, referenceKey, models.SalePaymentStatusCancelled).
+				Order("id ASC").
+				First(&existingPayment).Error
+			if existingPaymentErr == nil {
+				processedPayment = existingPayment
+				return nil
+			}
+			if !errors.Is(existingPaymentErr, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("failed to check existing payment reference: %w", existingPaymentErr)
+			}
+		}
+
+		if paymentRequest.Amount <= 0 {
+			return fmt.Errorf("payment amount must be greater than zero")
+		}
+
+		// Only allow payment for INVOICED sales. PAID remains accepted here so
+		// that a retry with the same reference can return above, while any new
+		// receipt is still rejected by the outstanding-balance guard.
+		if sale.Status != models.SaleStatusInvoiced && sale.Status != models.SaleStatusPaid {
+			return fmt.Errorf("payment can only be made for INVOICED sales")
+		}
+
+		// ACCOUNTING GUARD: Prevent over-payment (piutang tidak boleh negatif).
+		if sale.OutstandingAmount <= 0 {
+			return fmt.Errorf("penjualan ini sudah lunas (outstanding: Rp 0), tidak bisa menerima pembayaran lagi")
+		}
+
+		// Cap payment amount to outstanding to prevent negative receivables.
+		actualAmount := paymentRequest.Amount
+		if actualAmount > sale.OutstandingAmount {
+			log.Printf("⚠️ [OVER-PAY] Payment amount %.2f exceeds outstanding %.2f for Sale #%d. Capping to outstanding.",
+				actualAmount, sale.OutstandingAmount, sale.ID)
+			actualAmount = sale.OutstandingAmount
+		}
+
+		bankCurrency := "IDR"
+		bankExchangeRate := 1.0
+		bankNativeAmount := actualAmount
+		bankBookAmountIDR := actualAmount
+		receivableSettlementBookIDR, _, err := calculateSaleReceivableSettlementBookAmount(&sale, actualAmount, paymentRequest.ExchangeRate)
+		if err != nil {
+			return fmt.Errorf("failed to calculate receivable historical book amount: %w", err)
+		}
+		forexGainLossAmount := 0.0
+		forexGainLossType := ""
+		var selectedCashBankSnapshot *cashBankSnapshot
+
+		var cashBank *models.CashBank
+		if paymentRequest.CashBankID != nil && *paymentRequest.CashBankID > 0 {
+			var loadedCashBank models.CashBank
+			// Receipts for different invoices can hit the same bank account. Lock
+			// that balance row too, preventing a lost balance update while this
+			// transaction writes its audit record.
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&loadedCashBank, *paymentRequest.CashBankID).Error; err != nil {
+				return fmt.Errorf("cash/bank account not found: %w", err)
+			}
+
+			bankCurrency = normalizeCashBankCurrency(loadedCashBank.Currency)
+			if bankCurrency == "USD" {
+				if paymentRequest.ExchangeRate <= 0 {
+					return fmt.Errorf("exchange rate is required when receiving payment into USD cash/bank account")
+				}
+				bankExchangeRate = paymentRequest.ExchangeRate
+				bankNativeAmount = actualAmount / paymentRequest.ExchangeRate
+				bankBookAmountIDR = actualAmount
+			}
+
+			cashBank = &loadedCashBank
+			snapshot, snapshotErr := loadCashBankSnapshot(tx, *paymentRequest.CashBankID)
+			if snapshotErr != nil {
+				return snapshotErr
+			}
+			selectedCashBankSnapshot = snapshot
+		}
+
+		forexGainLossAmount, forexGainLossType = classifyReceivableRealizedFX(bankBookAmountIDR, receivableSettlementBookIDR)
+
+		payment := &models.SalePayment{
+			SaleID:              saleID,
+			PaymentDate:         paymentRequest.PaymentDate,
+			Amount:              actualAmount,
+			NativeAmount:        bankNativeAmount,
+			Currency:            bankCurrency,
+			ExchangeRate:        bankExchangeRate,
+			BookAmountIDR:       bankBookAmountIDR,
+			ForexGainLossAmount: forexGainLossAmount,
+			ForexGainLossType:   forexGainLossType,
+			PaymentMethod:       paymentRequest.PaymentMethod,
+			Reference:           paymentRequest.Reference,
+			CashBankID:          paymentRequest.CashBankID,
+			Notes:               paymentRequest.Notes,
+			UserID:              userID,
+			Status:              models.SalePaymentStatusCompleted,
+		}
+		applyCashBankSnapshotToSalePayment(payment, selectedCashBankSnapshot)
+
+		if err := tx.Create(payment).Error; err != nil {
+			return fmt.Errorf("failed to create payment: %w", err)
+		}
+
+		// Update sale payment amounts using the row that was re-read under the
+		// lock rather than an amount supplied by an earlier request.
+		sale.PaidAmount += payment.Amount
+		sale.OutstandingAmount = sale.TotalAmount - sale.PaidAmount
+
+		if sale.OutstandingAmount <= 0 {
+			sale.Status = models.SaleStatusPaid
+			sale.OutstandingAmount = 0
+		}
+		sale.SettlementStatus = models.ResolveSaleSettlementStatus(sale.Status, sale.PaidAmount, sale.OutstandingAmount)
+
+		if err := tx.Save(&sale).Error; err != nil {
+			return fmt.Errorf("failed to update sale: %w", err)
+		}
+		if err := syncSalePaymentScheduleProgress(tx, &sale); err != nil {
+			return fmt.Errorf("failed to sync sale payment schedules: %w", err)
+		}
+
+		// The idempotency check above happens before this point. Therefore only
+		// the first request for a reference can create a payment journal.
+		if s.salesJournalService == nil {
+			return fmt.Errorf("sales journal service is not configured")
+		}
+		if err := s.salesJournalService.CreateSalesPaymentJournal(payment, &sale, tx); err != nil {
+			return fmt.Errorf("failed to create payment journal: %w", err)
+		}
+
+		// Update cash_banks.balance for Cash & Bank Management view. This is
+		// separate from the COA balance written by the payment journal.
+		if cashBank != nil && payment.CashBankID != nil && *payment.CashBankID > 0 {
+			cashBank.Balance += payment.NativeAmount
+			if cashBank.IsForeignCurrency() {
+				cashBank.BookBalanceIDR += payment.BookAmountIDR
+				if payment.ExchangeRate > 0 {
+					cashBank.LastExchangeRate = payment.ExchangeRate
+				}
+			}
+			if err := tx.Save(cashBank).Error; err != nil {
+				return fmt.Errorf("failed to update cash/bank balance: %w", err)
+			}
+			if cashBank.AccountID > 0 {
+				if err := tx.Exec("UPDATE accounts SET balance = ?, updated_at = NOW() WHERE id = ? AND deleted_at IS NULL",
+					cashBank.EffectiveBookBalanceIDR(), cashBank.AccountID).Error; err != nil {
+					log.Printf("⚠️ Warning: failed to sync GL balance for cash/bank account %d: %v", cashBank.AccountID, err)
+				}
+			}
+
+			guard := NewCashBankCurrencyGuard(s.db)
+			cashBankTransaction := &models.CashBankTransaction{
+				CashBankID:      *payment.CashBankID,
+				ReferenceType:   "SALES_PAYMENT",
+				ReferenceID:     payment.ID,
+				Amount:          payment.NativeAmount,
+				Currency:        bankCurrency,
+				ExchangeRate:    payment.ExchangeRate,
+				BookAmountIDR:   payment.BookAmountIDR,
+				BalanceAfter:    cashBank.Balance,
+				TransactionDate: payment.PaymentDate,
+				Notes:           fmt.Sprintf("Customer payment - Invoice #%s", sale.InvoiceNumber),
+			}
+
+			if err := tx.Create(cashBankTransaction).Error; err != nil {
+				return fmt.Errorf("failed to create cash/bank transaction: %w", err)
+			}
+
+			if err := guard.EnforceAfterTransaction(tx, *payment.CashBankID); err != nil {
+				return fmt.Errorf("failed to enforce cash/bank currency invariant after customer payment: %w", err)
+			}
+
+			log.Printf("💰 Updated Cash/Bank #%d balance: +%.2f (new balance: %.2f)",
+				*payment.CashBankID, payment.NativeAmount, cashBank.Balance)
+		} else {
+			log.Printf("⚠️ Warning: No CashBankID provided for payment #%d, cash_banks balance not updated", payment.ID)
+		}
+
+		if sale.ProjectID != nil && *sale.ProjectID > 0 {
+			projectID = *sale.ProjectID
+		}
+		processedPayment = *payment
+		createdNewPayment = true
+		log.Printf("✅ Payment #%d created for Sale #%d (Amount: %.2f)", payment.ID, sale.ID, payment.Amount)
+		return nil
+	})
 	if err != nil {
-		tx.Rollback()
-		return nil, fmt.Errorf("failed to calculate receivable historical book amount: %v", err)
-	}
-	forexGainLossAmount := 0.0
-	forexGainLossType := ""
-	var selectedCashBankSnapshot *cashBankSnapshot
-
-	var cashBank *models.CashBank
-	if paymentRequest.CashBankID != nil && *paymentRequest.CashBankID > 0 {
-		var loadedCashBank models.CashBank
-		if err := tx.First(&loadedCashBank, *paymentRequest.CashBankID).Error; err != nil {
-			tx.Rollback()
-			return nil, fmt.Errorf("cash/bank account not found: %v", err)
-		}
-
-		bankCurrency = normalizeCashBankCurrency(loadedCashBank.Currency)
-		if bankCurrency == "USD" {
-			if paymentRequest.ExchangeRate <= 0 {
-				tx.Rollback()
-				return nil, fmt.Errorf("exchange rate is required when receiving payment into USD cash/bank account")
-			}
-			bankExchangeRate = paymentRequest.ExchangeRate
-			bankNativeAmount = actualAmount / paymentRequest.ExchangeRate
-			bankBookAmountIDR = actualAmount
-		}
-
-		cashBank = &loadedCashBank
-		snapshot, snapshotErr := loadCashBankSnapshot(tx, *paymentRequest.CashBankID)
-		if snapshotErr != nil {
-			tx.Rollback()
-			return nil, snapshotErr
-		}
-		selectedCashBankSnapshot = snapshot
+		return nil, err
 	}
 
-	forexGainLossAmount, forexGainLossType = classifyReceivableRealizedFX(bankBookAmountIDR, receivableSettlementBookIDR)
-
-	// Create payment record
-	payment := &models.SalePayment{
-		SaleID:              saleID,
-		PaymentDate:         paymentRequest.PaymentDate,
-		Amount:              actualAmount,
-		NativeAmount:        bankNativeAmount,
-		Currency:            bankCurrency,
-		ExchangeRate:        bankExchangeRate,
-		BookAmountIDR:       bankBookAmountIDR,
-		ForexGainLossAmount: forexGainLossAmount,
-		ForexGainLossType:   forexGainLossType,
-		PaymentMethod:       paymentRequest.PaymentMethod,
-		Reference:           paymentRequest.Reference,
-		CashBankID:          paymentRequest.CashBankID,
-		Notes:               paymentRequest.Notes,
-		UserID:              userID,
-	}
-	applyCashBankSnapshotToSalePayment(payment, selectedCashBankSnapshot)
-
-	if err := tx.Create(&payment).Error; err != nil {
-		tx.Rollback()
-		return nil, fmt.Errorf("failed to create payment: %v", err)
+	// An idempotent retry must be side-effect free. Only a newly committed
+	// payment can trigger the derived project revenue refresh.
+	if createdNewPayment && projectID > 0 {
+		s.recalculateProjectSalesRevenue(projectID)
 	}
 
-	// Update sale payment amounts
-	sale.PaidAmount += payment.Amount
-	sale.OutstandingAmount = sale.TotalAmount - sale.PaidAmount
-
-	// Update status if fully paid
-	if sale.OutstandingAmount <= 0 {
-		sale.Status = "PAID"
-		sale.OutstandingAmount = 0
-	}
-	sale.SettlementStatus = models.ResolveSaleSettlementStatus(sale.Status, sale.PaidAmount, sale.OutstandingAmount)
-
-	if err := tx.Save(&sale).Error; err != nil {
-		tx.Rollback()
-		return nil, fmt.Errorf("failed to update sale: %v", err)
-	}
-	if err := syncSalePaymentScheduleProgress(tx, &sale); err != nil {
-		tx.Rollback()
-		return nil, fmt.Errorf("failed to sync sale payment schedules: %v", err)
-	}
-
-	// Create payment journal entries
-	if err := s.salesJournalService.CreateSalesPaymentJournal(payment, &sale, tx); err != nil {
-		tx.Rollback()
-		return nil, fmt.Errorf("failed to create payment journal: %v", err)
-	}
-
-	// ✅ CRITICAL FIX: Update cash_banks.balance for Cash & Bank Management view
-	// This is SEPARATE from accounts.balance (COA tree view) which is updated by journal entries
-	if cashBank != nil && payment.CashBankID != nil && *payment.CashBankID > 0 {
-		// Increase cash/bank balance for payment IN (customer paying us)
-		cashBank.Balance += payment.NativeAmount
-		if cashBank.IsForeignCurrency() {
-			cashBank.BookBalanceIDR += payment.BookAmountIDR
-			if payment.ExchangeRate > 0 {
-				cashBank.LastExchangeRate = payment.ExchangeRate
-			}
-		}
-		if err := tx.Save(cashBank).Error; err != nil {
-			tx.Rollback()
-			return nil, fmt.Errorf("failed to update cash/bank balance: %v", err)
-		}
-		if cashBank.AccountID > 0 {
-			if err := tx.Exec("UPDATE accounts SET balance = ?, updated_at = NOW() WHERE id = ? AND deleted_at IS NULL",
-				cashBank.EffectiveBookBalanceIDR(), cashBank.AccountID).Error; err != nil {
-				log.Printf("⚠️ Warning: failed to sync GL balance for cash/bank account %d: %v", cashBank.AccountID, err)
-			}
-		}
-
-		// Create cash/bank transaction record for audit trail
-		guard := NewCashBankCurrencyGuard(s.db)
-		cashBankTransaction := &models.CashBankTransaction{
-			CashBankID:      *payment.CashBankID,
-			ReferenceType:   "SALES_PAYMENT",
-			ReferenceID:     payment.ID,
-			Amount:          payment.NativeAmount, // Positive for incoming payment
-			Currency:        bankCurrency,
-			ExchangeRate:    payment.ExchangeRate,
-			BookAmountIDR:   payment.BookAmountIDR,
-			BalanceAfter:    cashBank.Balance,
-			TransactionDate: payment.PaymentDate,
-			Notes:           fmt.Sprintf("Customer payment - Invoice #%s", sale.InvoiceNumber),
-		}
-
-		if err := tx.Create(cashBankTransaction).Error; err != nil {
-			tx.Rollback()
-			return nil, fmt.Errorf("failed to create cash/bank transaction: %v", err)
-		}
-
-		if err := guard.EnforceAfterTransaction(tx, *payment.CashBankID); err != nil {
-			tx.Rollback()
-			return nil, fmt.Errorf("failed to enforce cash/bank currency invariant after customer payment: %v", err)
-		}
-
-		log.Printf("💰 Updated Cash/Bank #%d balance: +%.2f (new balance: %.2f)",
-			*payment.CashBankID, payment.NativeAmount, cashBank.Balance)
-	} else {
-		log.Printf("⚠️ Warning: No CashBankID provided for payment #%d, cash_banks balance not updated", payment.ID)
-	}
-
-	log.Printf("✅ Payment #%d created for Sale #%d (Amount: %.2f)", payment.ID, sale.ID, payment.Amount)
-
-	if err := tx.Commit().Error; err != nil {
-		return nil, fmt.Errorf("failed to commit transaction: %v", err)
-	}
-
-	// Recalculate project sales revenue if sale is linked to a project
-	if sale.ProjectID != nil && *sale.ProjectID > 0 {
-		s.recalculateProjectSalesRevenue(*sale.ProjectID)
-	}
-
-	return payment, nil
+	return &processedPayment, nil
 }
 
 func (s *SalesServiceV2) SettlePPh23(saleID uint, request models.SalePPh23SettlementRequest, userID uint) (*models.Sale, error) {
@@ -1883,164 +2224,66 @@ func (s *SalesServiceV2) SettlePPh23(saleID uint, request models.SalePPh23Settle
 	return s.GetSaleByID(saleID)
 }
 
-// CancelSale cancels a sale
+// CancelSale cancels only an unposted sale. Financially posted sales are
+// immutable from this path: deleting their journals, payment records, cash/bank
+// movements, or stock movements destroys the accounting audit trail. They must
+// instead be corrected with a credit note or controlled reversal workflow.
 func (s *SalesServiceV2) CancelSale(saleID uint, reason string, userID uint) error {
-	tx := s.db.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
-	var sale models.Sale
-	if err := tx.Preload("SaleItems.Product").First(&sale, saleID).Error; err != nil {
-		tx.Rollback()
+	if saleID == 0 {
 		return fmt.Errorf("sale not found")
 	}
 
-	if err := CheckClosedPeriod(s.db, sale.Date); err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	oldStatus := sale.Status
-	sale.Status = "CANCELLED"
-	sale.InternalNotes = fmt.Sprintf("Cancelled: %s", reason)
-	sale.UpdatedAt = time.Now()
-
-	log.Printf("Resetting payment tracking for cancelled Sale #%d (Outstanding: %.2f->0, Paid: %.2f->0)",
-		sale.ID, sale.OutstandingAmount, sale.PaidAmount)
-	sale.OutstandingAmount = 0
-	sale.PaidAmount = 0
-
-	if err := tx.Save(&sale).Error; err != nil {
-		tx.Rollback()
-		return fmt.Errorf("failed to cancel sale: %v", err)
-	}
-
-	if s.salesJournalService.ShouldPostToJournal(oldStatus) {
-		if err := s.salesJournalService.DeleteSalesJournal(sale.ID, tx); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("failed to remove V2 journal entries: %v", err)
-		}
-		log.Printf("Removed V2 SALES journal entries for cancelled Sale #%d", sale.ID)
-
-		if s.salesJournalServiceSSOT != nil {
-			if err := s.salesJournalServiceSSOT.DeleteSalesJournal(sale.ID, tx); err != nil {
-				log.Printf("Warning: Failed to remove SSOT journal entries for Sale #%d: %v", sale.ID, err)
-			} else {
-				log.Printf("Removed SSOT SALE journal entries for cancelled Sale #%d", sale.ID)
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var sale models.Sale
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sale, saleID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("sale not found")
 			}
-		}
-	}
-
-	var salePayments []models.SalePayment
-	affectedCashBankIDs := make(map[uint]struct{})
-	if err := tx.Where("sale_id = ?", sale.ID).Find(&salePayments).Error; err == nil && len(salePayments) > 0 {
-		log.Printf("Found %d payment records for cancelled Sale #%d, cleaning up...", len(salePayments), sale.ID)
-		for _, payment := range salePayments {
-			sourceID := uint64(payment.ID)
-			var paymentJournal models.SSOTJournalEntry
-			if err := tx.Where("source_type = ? AND source_id = ?", "SALES_PAYMENT", sourceID).
-				First(&paymentJournal).Error; err == nil {
-				var journalLines []models.SSOTJournalLine
-				if err := tx.Where("journal_id = ?", paymentJournal.ID).Find(&journalLines).Error; err == nil {
-					for _, line := range journalLines {
-						negDebit := line.DebitAmount.Neg()
-						negCredit := line.CreditAmount.Neg()
-						if err := s.salesJournalService.updateAccountBalanceForPayment(tx, line.AccountID, negDebit, negCredit); err != nil {
-							log.Printf("Warning: Failed to reverse COA balance for payment journal account %d: %v", line.AccountID, err)
-						}
-						if err := s.salesJournalService.updateParentAccountBalances(tx, uint(line.AccountID)); err != nil {
-							log.Printf("Warning: Failed to update parent balances for account %d: %v", line.AccountID, err)
-						}
-					}
-				}
-
-				tx.Where("journal_id = ?", paymentJournal.ID).Delete(&models.SSOTJournalLine{})
-				tx.Delete(&paymentJournal)
-				log.Printf("Deleted SALES_PAYMENT journal for payment #%d", payment.ID)
-			}
-
-			if payment.CashBankID != nil && *payment.CashBankID > 0 {
-				affectedCashBankIDs[*payment.CashBankID] = struct{}{}
-			}
-
-			if err := s.reverseSaleCashBankMovement(tx, "SALES_PAYMENT", payment.ID, fmt.Sprintf("Delete sale %s - %s", sale.Code, reason)); err != nil {
-				tx.Rollback()
-				return fmt.Errorf("failed to reverse SALES_PAYMENT cash/bank movement for payment #%d: %v", payment.ID, err)
-			}
-
-			payment.Status = "CANCELLED"
-			payment.Notes = strings.TrimSpace(payment.Notes + "\nCancelled because sale was deleted: " + reason)
-			if err := tx.Save(&payment).Error; err != nil {
-				tx.Rollback()
-				return fmt.Errorf("failed to mark sale payment #%d as cancelled: %v", payment.ID, err)
-			}
-		}
-	}
-
-	pm := strings.ToUpper(strings.TrimSpace(sale.PaymentMethodType))
-	if (oldStatus == "INVOICED" || oldStatus == "PAID") && (pm == "CASH" || strings.HasPrefix(pm, "BANK")) {
-		if sale.CashBankID != nil && *sale.CashBankID > 0 {
-			affectedCashBankIDs[*sale.CashBankID] = struct{}{}
+			return fmt.Errorf("failed to load sale: %w", err)
 		}
 
-		if err := s.reverseSaleCashBankMovement(tx, "SALE", sale.ID, fmt.Sprintf("Delete sale %s - %s", sale.Code, reason)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("failed to reverse SALE cash/bank movement: %v", err)
+		if sale.Status == models.SaleStatusCancelled {
+			return nil
 		}
-	}
-
-	if err := s.enforceCashBankGuards(tx, affectedCashBankIDs); err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	affectedProductIDs := make(map[uint]struct{})
-	if s.stockService != nil && (oldStatus == "INVOICED" || oldStatus == "PAID") {
-		for _, item := range sale.SaleItems {
-			if item.Product.IsService {
-				continue
-			}
-
-			if item.Product.IsAssembly {
-				var bom models.BOM
-				if err := tx.Preload("Items").Where("target_product_id = ?", item.ProductID).First(&bom).Error; err == nil {
-					for _, bomItem := range bom.Items {
-						requiredQty := int(bomItem.RequirementQuantity * float64(item.Quantity))
-						if requiredQty > 0 {
-							if err := s.stockService.RestoreStock(bomItem.ComponentProductID, requiredQty, tx); err != nil {
-								log.Printf("Warning: Failed to restore stock for component %d of assembly %d: %v", bomItem.ComponentProductID, item.ProductID, err)
-							} else {
-								affectedProductIDs[bomItem.ComponentProductID] = struct{}{}
-							}
-						}
-					}
-					log.Printf("Kitting Restore: Component stocks restored for cancelled assembly %d (%s)", item.ProductID, item.Product.Name)
-				} else {
-					log.Printf("Warning: BOM not found for assembly %d during stock restoration", item.ProductID)
-				}
-				continue
-			}
-
-			if err := s.stockService.RestoreStock(item.ProductID, item.Quantity, tx); err != nil {
-				log.Printf("Warning: Failed to restore stock for product %d: %v", item.ProductID, err)
-			} else {
-				affectedProductIDs[item.ProductID] = struct{}{}
-			}
+		if err := CheckClosedPeriod(tx, sale.Date); err != nil {
+			return err
 		}
-	}
 
-	log.Printf("Sale #%d cancelled (status: %s -> CANCELLED) - Full accounting cleanup completed", sale.ID, oldStatus)
+		// A lifecycle status is enough to block cancellation even if an earlier
+		// failed write left the journal trail incomplete. This prevents a later
+		// retry from silently erasing the commercial source document.
+		if isFinanciallyPostedSaleStatus(sale.Status) {
+			return cannotCancelFinanciallyPostedSaleError(&sale)
+		}
+		if err := ensureSalesOrderHasNoActiveChildInvoice(tx, &sale); err != nil {
+			return err
+		}
+		if err := s.ensureSaleHasNoFinancialTrail(tx, &sale); err != nil {
+			return err
+		}
 
-	if err := tx.Commit().Error; err != nil {
-		return fmt.Errorf("failed to commit transaction: %v", err)
-	}
+		cancellationReason := strings.TrimSpace(reason)
+		if cancellationReason == "" {
+			cancellationReason = "Tidak ada alasan pembatalan"
+		}
+		cancellationNote := fmt.Sprintf(
+			"[CANCELLED by user %d at %s] %s",
+			userID,
+			time.Now().Format(time.RFC3339),
+			cancellationReason,
+		)
+		sale.Status = models.SaleStatusCancelled
+		sale.InternalNotes = strings.TrimSpace(strings.Join([]string{sale.InternalNotes, cancellationNote}, "\n"))
+		sale.OutstandingAmount = 0
+		sale.PaidAmount = 0
 
-	s.syncStockAlertsForProducts(affectedProductIDs)
+		if err := tx.Save(&sale).Error; err != nil {
+			return fmt.Errorf("failed to cancel sale: %w", err)
+		}
 
-	return nil
+		log.Printf("Sale #%d cancelled before financial posting by user %d", sale.ID, userID)
+		return nil
+	})
 }
 
 func applySalesSearchFilter(query *gorm.DB, search string) *gorm.DB {
@@ -2069,6 +2312,9 @@ func (s *SalesServiceV2) GetSales(filter models.SalesFilter) (*models.SalesResul
 	query := s.db.Model(&models.Sale{}).Preload("Customer").Preload("SaleItems").Preload("Project")
 
 	// Apply filters
+	if documentType := strings.ToUpper(strings.TrimSpace(filter.Type)); documentType != "" {
+		query = query.Where("sales.type = ?", documentType)
+	}
 	if filter.Status != "" {
 		switch filter.Status {
 		case models.SaleStatusDraft:
@@ -2140,6 +2386,10 @@ func (s *SalesServiceV2) GetSaleByID(saleID uint) (*models.Sale, error) {
 			return db.Order("sequence ASC")
 		}).
 		Preload("SalePayments").
+		Preload("SaleReturns", func(db *gorm.DB) *gorm.DB {
+			return db.Order("date DESC, id DESC")
+		}).
+		Preload("SaleReturns.ReturnItems").
 		First(&sale, saleID).Error; err != nil {
 		return nil, fmt.Errorf("sale not found")
 	}
@@ -2147,47 +2397,10 @@ func (s *SalesServiceV2) GetSaleByID(saleID uint) (*models.Sale, error) {
 	return &sale, nil
 }
 
-// DeleteSale cancels a sale instead of deleting it (proper accounting: maintain audit trail)
+// DeleteSale is retained for backwards-compatible callers. It follows the same
+// safe cancellation rules as CancelSale and never deletes posted accounting data.
 func (s *SalesServiceV2) DeleteSale(saleID uint) error {
-	// Check if sale exists
-	var sale models.Sale
-	if err := s.db.First(&sale, saleID).Error; err != nil {
-		return fmt.Errorf("sale not found")
-	}
-
-	// If already cancelled, nothing to do
-	if sale.Status == "CANCELLED" {
-		log.Printf("ℹ️ Sale #%d is already CANCELLED, nothing to do", saleID)
-		return nil
-	}
-
-	// Guard: check if sale date is in a closed accounting period
-	if err := CheckClosedPeriod(s.db, sale.Date); err != nil {
-		return err
-	}
-
-	// For INVOICED/PAID sales, use CancelSale which handles full accounting reversal
-	// (journal, stock, cash/bank, payments, auto-kitting restore)
-	if sale.Status == "INVOICED" || sale.Status == "PAID" {
-		log.Printf("🔄 Sale #%d has status %s, performing full accounting reversal via CancelSale", saleID, sale.Status)
-		return s.CancelSale(saleID, "Dibatalkan oleh admin", 0)
-	}
-
-	// For DRAFT/CONFIRMED sales (no journal entries yet), just set status to CANCELLED
-	log.Printf("🔄 Sale #%d has status %s, setting status to CANCELLED (no journal reversal needed)", saleID, sale.Status)
-
-	sale.Status = "CANCELLED"
-	sale.InternalNotes = "Dibatalkan oleh admin"
-	sale.UpdatedAt = time.Now()
-	sale.OutstandingAmount = 0
-	sale.PaidAmount = 0
-
-	if err := s.db.Save(&sale).Error; err != nil {
-		return fmt.Errorf("failed to cancel sale: %v", err)
-	}
-
-	log.Printf("✅ Sale #%d cancelled successfully (status: CANCELLED, audit trail preserved)", saleID)
-	return nil
+	return s.CancelSale(saleID, "Dibatalkan oleh admin", 0)
 }
 
 // GetSalePayments retrieves all payments for a sale
@@ -2373,9 +2586,13 @@ func (s *SalesServiceV2) generateSaleCode() string {
 	return fmt.Sprintf("SO-%s-%05d", time.Now().Format("200601"), count+1)
 }
 
-func (s *SalesServiceV2) generateInvoiceNumber() string {
+func (s *SalesServiceV2) generateInvoiceNumber(tx *gorm.DB) string {
 	var count int64
-	s.db.Model(&models.Sale{}).Where("invoice_number IS NOT NULL").Count(&count)
+	query := tx
+	if query == nil {
+		query = s.db
+	}
+	query.Model(&models.Sale{}).Where("invoice_number IS NOT NULL").Count(&count)
 	return fmt.Sprintf("INV-%s-%05d", time.Now().Format("200601"), count+1)
 }
 
@@ -2527,6 +2744,28 @@ func deriveSaleDueDate(paymentTerms string, dueDate time.Time, schedules []model
 }
 
 func (s *SalesServiceV2) applySalesSummaryFilter(query *gorm.DB, filter models.SalesFilter) *gorm.DB {
+	if documentType := strings.ToUpper(strings.TrimSpace(filter.Type)); documentType != "" {
+		query = query.Where("sales.type = ?", documentType)
+	} else {
+		// The default summary remains a document-level operational summary, but a
+		// Sales Order must disappear from it once its active child invoice exists.
+		// This preserves pre-invoice pipeline visibility without counting one sale
+		// twice after the order-to-invoice transition.
+		query = query.Where(`
+			NOT (
+				sales.type = ?
+				AND EXISTS (
+					SELECT 1
+					FROM sales AS child_invoices
+					WHERE child_invoices.source_order_id = sales.id
+						AND child_invoices.type = ?
+						AND child_invoices.status <> ?
+						AND child_invoices.deleted_at IS NULL
+				)
+			)
+		`, models.SaleTypeOrder, models.SaleTypeInvoice, models.SaleStatusCancelled)
+	}
+
 	if filter.Status != "" {
 		switch filter.Status {
 		case models.SaleStatusDraft:
@@ -2571,8 +2810,8 @@ func (s *SalesServiceV2) applySalesSummaryFilter(query *gorm.DB, filter models.S
 
 // GetSalesSummary gets sales summary with filter awareness
 func (s *SalesServiceV2) GetSalesSummary(filter models.SalesFilter) (*models.SalesSummaryResponse, error) {
-	log.Printf("📊 Getting sales summary with filters: status=%s, customer=%s, project=%s, start=%s, end=%s, search=%s",
-		filter.Status, filter.CustomerID, filter.ProjectID, filter.StartDate, filter.EndDate, filter.Search)
+	log.Printf("📊 Getting sales summary with filters: type=%s, status=%s, customer=%s, project=%s, start=%s, end=%s, search=%s",
+		filter.Type, filter.Status, filter.CustomerID, filter.ProjectID, filter.StartDate, filter.EndDate, filter.Search)
 
 	query := s.applySalesSummaryFilter(s.db.Model(&models.Sale{}), filter)
 
@@ -2604,6 +2843,15 @@ func (s *SalesServiceV2) GetSalesSummary(filter models.SalesFilter) (*models.Sal
 	totalPaid = sumResult.TotalPaid
 	totalOutstanding = sumResult.TotalOutstanding
 
+	// An approved credit note is a separate, immutable financial document.  Its
+	// amount must reduce the sales headline without rewriting the originating
+	// invoice or pretending that a cash receipt was reversed.
+	creditNoteTotal, err := s.getApprovedCreditNoteTotal(filter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get credit note total for sales summary: %v", err)
+	}
+	totalAmount -= creditNoteTotal
+
 	// Calculate average order value
 	avgOrderValue := 0.0
 	if totalSales > 0 {
@@ -2632,9 +2880,37 @@ func (s *SalesServiceV2) GetSalesSummary(filter models.SalesFilter) (*models.Sal
 
 // getTopCustomers gets top 5 customers by total sales amount
 func (s *SalesServiceV2) getTopCustomers(filter models.SalesFilter) ([]models.CustomerSales, error) {
+	// A short rolling-deployment window can exist before migration 094 has run.
+	// Keep the established sales summary available for that window (and for
+	// lightweight legacy test databases) instead of making an otherwise
+	// read-only report fail because the new credit-note table is not present.
+	if !s.hasSaleReturnTable() {
+		query := s.db.Table("sales").
+			Select("sales.customer_id, contacts.name as customer_name, COUNT(sales.id) as total_orders, COALESCE(SUM(sales.total_amount), 0) as total_amount").
+			Joins("LEFT JOIN contacts ON contacts.id = sales.customer_id").
+			Where("sales.deleted_at IS NULL").
+			Group("sales.customer_id, contacts.name").
+			Order("total_amount DESC").
+			Limit(5)
+
+		query = s.applySalesSummaryFilter(query, filter)
+
+		var topCustomers []models.CustomerSales
+		if err := query.Find(&topCustomers).Error; err != nil {
+			return nil, fmt.Errorf("failed to get top customers: %v", err)
+		}
+		return topCustomers, nil
+	}
+
+	approvedReturns := s.db.Table("sale_returns").
+		Select("sale_id, COALESCE(SUM(total_amount), 0) AS total_amount").
+		Where("deleted_at IS NULL AND status = ?", models.ReturnStatusApproved).
+		Group("sale_id")
+
 	query := s.db.Table("sales").
-		Select("sales.customer_id, contacts.name as customer_name, COUNT(sales.id) as total_orders, SUM(sales.total_amount) as total_amount").
+		Select("sales.customer_id, contacts.name as customer_name, COUNT(sales.id) as total_orders, COALESCE(SUM(sales.total_amount - COALESCE(approved_returns.total_amount, 0)), 0) as total_amount").
 		Joins("LEFT JOIN contacts ON contacts.id = sales.customer_id").
+		Joins("LEFT JOIN (?) AS approved_returns ON approved_returns.sale_id = sales.id", approvedReturns).
 		Where("sales.deleted_at IS NULL").
 		Group("sales.customer_id, contacts.name").
 		Order("total_amount DESC").
@@ -2650,19 +2926,69 @@ func (s *SalesServiceV2) getTopCustomers(filter models.SalesFilter) ([]models.Cu
 	return topCustomers, nil
 }
 
-// recalculateProjectSalesRevenue recalculates the total sales revenue for a project
-// by aggregating TotalAmount from all sales linked to this project
+// getApprovedCreditNoteTotal returns the gross receivable value of approved
+// credit notes associated with the exact sales scope shown in the summary.
+// It deliberately follows the original invoice filters (rather than mutating
+// invoice totals) so customer/project/document filters remain consistent.
+func (s *SalesServiceV2) getApprovedCreditNoteTotal(filter models.SalesFilter) (float64, error) {
+	if !s.hasSaleReturnTable() {
+		return 0, nil
+	}
+
+	filteredSales := s.applySalesSummaryFilter(s.db.Model(&models.Sale{}), filter).
+		Select("sales.id")
+
+	var creditNoteTotal float64
+	err := s.db.Model(&models.SaleReturn{}).
+		Where("sale_returns.deleted_at IS NULL AND sale_returns.status = ?", models.ReturnStatusApproved).
+		Where("sale_returns.sale_id IN (?)", filteredSales).
+		Select("COALESCE(SUM(sale_returns.total_amount), 0)").
+		Scan(&creditNoteTotal).Error
+	if err != nil {
+		return 0, err
+	}
+	return creditNoteTotal, nil
+}
+
+func (s *SalesServiceV2) hasSaleReturnTable() bool {
+	return s != nil && s.db != nil && s.db.Migrator().HasTable(&models.SaleReturn{})
+}
+
+// recalculateProjectSalesRevenue recalculates net sales revenue for a project.
+// Posted credit notes remain separate audit documents, so their gross
+// receivable value is subtracted from issued invoice totals.
 func (s *SalesServiceV2) recalculateProjectSalesRevenue(projectID uint) {
-	var totalRevenue float64
+	var grossRevenue float64
 	err := s.db.Model(&models.Sale{}).
-		Where("project_id = ? AND deleted_at IS NULL AND status IN ('INVOICED', 'OVERDUE', 'PAID')", projectID).
+		Where("project_id = ? AND deleted_at IS NULL AND status IN ?", projectID, []string{
+			models.SaleStatusInvoiced,
+			models.SaleStatusOverdue,
+			models.SaleStatusPartiallyPaid,
+			models.SaleStatusPaid,
+			models.SaleStatusCredited,
+		}).
+		Where("COALESCE(NULLIF(type, ''), ?) = ?", models.SaleTypeInvoice, models.SaleTypeInvoice).
 		Select("COALESCE(SUM(total_amount), 0)").
-		Scan(&totalRevenue).Error
+		Scan(&grossRevenue).Error
 
 	if err != nil {
 		log.Printf("⚠️ Failed to recalculate project sales revenue for project %d: %v", projectID, err)
 		return
 	}
+
+	var creditedRevenue float64
+	err = s.db.Table("sale_returns AS sale_returns").
+		Joins("JOIN sales AS sales ON sales.id = sale_returns.sale_id").
+		Where("sales.project_id = ? AND sales.deleted_at IS NULL", projectID).
+		Where("sale_returns.deleted_at IS NULL AND sale_returns.status = ?", models.ReturnStatusApproved).
+		Select("COALESCE(SUM(sale_returns.total_amount), 0)").
+		Scan(&creditedRevenue).Error
+	if err != nil {
+		log.Printf("⚠️ Failed to calculate approved credit notes for project %d: %v", projectID, err)
+		return
+	}
+
+	totalRevenue := grossRevenue - creditedRevenue
 
 	if err := s.db.Model(&models.Project{}).Where("id = ?", projectID).
 		Update("total_sales_revenue", totalRevenue).Error; err != nil {

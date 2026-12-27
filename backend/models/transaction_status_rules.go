@@ -14,11 +14,18 @@ var (
 	saleOperationalReportStatuses = []string{
 		SaleStatusInvoiced,
 		SaleStatusOverdue,
+		SaleStatusPartiallyPaid,
 		SaleStatusPaid,
+		// A CREDITED invoice is still an issued financial document. Its
+		// associated approved credit notes reverse the applicable amount; dropping
+		// the invoice altogether makes historical reporting and audit trails
+		// inconsistent.
+		SaleStatusCredited,
 	}
 	salePaymentEligibleStatuses = []string{
 		SaleStatusInvoiced,
 		SaleStatusOverdue,
+		SaleStatusPartiallyPaid,
 	}
 	purchaseOperationalReportStatuses = []string{
 		PurchaseStatusApproved,
@@ -41,7 +48,7 @@ func SaleOperationalReportStatuses() []string {
 
 func IsSaleOperationallyReportable(status string) bool {
 	switch normalizeLifecycleStatus(status) {
-	case SaleStatusInvoiced, SaleStatusOverdue, SaleStatusPaid:
+	case SaleStatusInvoiced, SaleStatusOverdue, SaleStatusPartiallyPaid, SaleStatusPaid, SaleStatusCredited:
 		return true
 	default:
 		return false
@@ -50,7 +57,7 @@ func IsSaleOperationallyReportable(status string) bool {
 
 func IsSalePaymentEligible(status string) bool {
 	switch normalizeLifecycleStatus(status) {
-	case SaleStatusInvoiced, SaleStatusOverdue:
+	case SaleStatusInvoiced, SaleStatusOverdue, SaleStatusPartiallyPaid:
 		return true
 	default:
 		return false
@@ -63,11 +70,13 @@ func SalePaymentEligibleStatuses() []string {
 
 func SaleOperationalReportWhereClause(alias string) string {
 	return fmt.Sprintf(
-		"%s IN ('%s', '%s', '%s')",
+		"%s IN ('%s', '%s', '%s', '%s', '%s')",
 		qualifiedColumn(alias, "status"),
 		SaleStatusInvoiced,
 		SaleStatusOverdue,
+		SaleStatusPartiallyPaid,
 		SaleStatusPaid,
+		SaleStatusCredited,
 	)
 }
 

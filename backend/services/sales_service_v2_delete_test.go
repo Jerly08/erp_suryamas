@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestDeleteSalePaidWithRecordedPaymentRestoresCashBankAndVAT(t *testing.T) {
+func TestDeleteSaleBlocksPaidSaleAndPreservesFinancialTrail(t *testing.T) {
 	db := openSalesDeleteTestDB(t)
 
 	user := models.User{
@@ -116,36 +116,45 @@ func TestDeleteSalePaidWithRecordedPaymentRestoresCashBankAndVAT(t *testing.T) {
 	}).Error)
 
 	svc := newSalesDeleteTestService(db)
-	require.NoError(t, svc.DeleteSale(sale.ID))
+	err := svc.DeleteSale(sale.ID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "tidak dapat dibatalkan")
+	require.Contains(t, err.Error(), "credit note atau reversal")
 
 	var refreshedSale models.Sale
 	require.NoError(t, db.First(&refreshedSale, sale.ID).Error)
-	require.Equal(t, models.SaleStatusCancelled, refreshedSale.Status)
-	require.InDelta(t, 0, refreshedSale.PaidAmount, 0.01)
+	require.Equal(t, models.SaleStatusPaid, refreshedSale.Status)
+	require.InDelta(t, 110, refreshedSale.PaidAmount, 0.01)
 	require.InDelta(t, 0, refreshedSale.OutstandingAmount, 0.01)
 
 	var refreshedPayment models.SalePayment
 	require.NoError(t, db.First(&refreshedPayment, salePayment.ID).Error)
-	require.Equal(t, "CANCELLED", refreshedPayment.Status)
+	require.Equal(t, models.SalePaymentStatusCompleted, refreshedPayment.Status)
 
 	var refreshedCashBank models.CashBank
 	require.NoError(t, db.First(&refreshedCashBank, cashBank.ID).Error)
-	require.InDelta(t, 1000, refreshedCashBank.Balance, 0.01)
-	require.InDelta(t, 1000, refreshedCashBank.BookBalanceIDR, 0.01)
+	require.InDelta(t, 1110, refreshedCashBank.Balance, 0.01)
+	require.InDelta(t, 1110, refreshedCashBank.BookBalanceIDR, 0.01)
 
 	var reversalCount int64
 	require.NoError(t, db.Model(&models.CashBankTransaction{}).
 		Where("cash_bank_id = ? AND reference_type = ? AND reference_id = ?", cashBank.ID, "SALES_PAYMENT_REVERSAL", salePayment.ID).
 		Count(&reversalCount).Error)
-	require.Equal(t, int64(1), reversalCount)
+	require.Equal(t, int64(0), reversalCount)
 
-	requireAccountBalance(t, db, bankAccount.ID, 1000)
+	var journalCount int64
+	require.NoError(t, db.Model(&models.SSOTJournalEntry{}).
+		Where("source_type IN ?", []string{"SALES", "SALES_PAYMENT"}).
+		Count(&journalCount).Error)
+	require.Equal(t, int64(2), journalCount)
+
+	requireAccountBalance(t, db, bankAccount.ID, 1110)
 	requireAccountBalance(t, db, arAccount.ID, 0)
-	requireAccountBalance(t, db, revenueAccount.ID, 0)
-	requireAccountBalance(t, db, ppnOutputAccount.ID, 0)
+	requireAccountBalance(t, db, revenueAccount.ID, 100)
+	requireAccountBalance(t, db, ppnOutputAccount.ID, 10)
 }
 
-func TestDeleteSalePaidImmediatePaymentCreatesSaleReversalTransaction(t *testing.T) {
+func TestDeleteSaleBlocksPaidImmediatePaymentAndPreservesFinancialTrail(t *testing.T) {
 	db := openSalesDeleteTestDB(t)
 
 	user := models.User{
@@ -230,26 +239,180 @@ func TestDeleteSalePaidImmediatePaymentCreatesSaleReversalTransaction(t *testing
 	}).Error)
 
 	svc := newSalesDeleteTestService(db)
-	require.NoError(t, svc.DeleteSale(sale.ID))
+	err := svc.DeleteSale(sale.ID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "tidak dapat dibatalkan")
 
 	var refreshedSale models.Sale
 	require.NoError(t, db.First(&refreshedSale, sale.ID).Error)
-	require.Equal(t, models.SaleStatusCancelled, refreshedSale.Status)
+	require.Equal(t, models.SaleStatusPaid, refreshedSale.Status)
 
 	var refreshedCashBank models.CashBank
 	require.NoError(t, db.First(&refreshedCashBank, cashBank.ID).Error)
-	require.InDelta(t, 1000, refreshedCashBank.Balance, 0.01)
-	require.InDelta(t, 1000, refreshedCashBank.BookBalanceIDR, 0.01)
+	require.InDelta(t, 1110, refreshedCashBank.Balance, 0.01)
+	require.InDelta(t, 1110, refreshedCashBank.BookBalanceIDR, 0.01)
 
 	var reversalCount int64
 	require.NoError(t, db.Model(&models.CashBankTransaction{}).
 		Where("cash_bank_id = ? AND reference_type = ? AND reference_id = ?", cashBank.ID, "SALE_REVERSAL", sale.ID).
 		Count(&reversalCount).Error)
-	require.Equal(t, int64(1), reversalCount)
+	require.Equal(t, int64(0), reversalCount)
 
-	requireAccountBalance(t, db, bankAccount.ID, 1000)
-	requireAccountBalance(t, db, revenueAccount.ID, 0)
-	requireAccountBalance(t, db, ppnOutputAccount.ID, 0)
+	var journalCount int64
+	require.NoError(t, db.Model(&models.SSOTJournalEntry{}).
+		Where("source_type = ? AND source_id = ?", "SALES", saleSourceID).
+		Count(&journalCount).Error)
+	require.Equal(t, int64(1), journalCount)
+
+	requireAccountBalance(t, db, bankAccount.ID, 1110)
+	requireAccountBalance(t, db, revenueAccount.ID, 100)
+	requireAccountBalance(t, db, ppnOutputAccount.ID, 10)
+}
+
+func TestCancelSaleBlocksFinancialLifecycleStatusesBeforeMutation(t *testing.T) {
+	db := openSalesDeleteTestDB(t)
+
+	user := models.User{
+		Username:  "sales-cancel-guard",
+		Email:     "sales-cancel-guard@test.local",
+		Password:  "secret",
+		Role:      "finance",
+		FirstName: "Sales Cancel Guard",
+	}
+	require.NoError(t, db.Create(&user).Error)
+
+	customer := models.Contact{Code: "CUST-GUARD", Name: "PT Guard", Type: "CUSTOMER"}
+	require.NoError(t, db.Create(&customer).Error)
+
+	testCases := []struct {
+		name   string
+		code   string
+		status string
+	}{
+		{name: "invoiced", code: "SO-GUARD-001", status: models.SaleStatusInvoiced},
+		{name: "paid", code: "SO-GUARD-002", status: models.SaleStatusPaid},
+		{name: "overdue", code: "SO-GUARD-003", status: models.SaleStatusOverdue},
+		{name: "partially paid", code: "SO-GUARD-004", status: models.SaleStatusPartiallyPaid},
+	}
+
+	svc := newSalesDeleteTestService(db)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sale := models.Sale{
+				Code:              tc.code,
+				CustomerID:        customer.ID,
+				UserID:            user.ID,
+				Date:              time.Date(2026, 3, 24, 12, 0, 0, 0, time.UTC),
+				Status:            tc.status,
+				TotalAmount:       100,
+				PaidAmount:        10,
+				OutstandingAmount: 90,
+			}
+			require.NoError(t, db.Create(&sale).Error)
+
+			err := svc.CancelSale(sale.ID, "Tidak jadi", user.ID)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "tidak dapat dibatalkan")
+
+			var refreshed models.Sale
+			require.NoError(t, db.First(&refreshed, sale.ID).Error)
+			require.Equal(t, tc.status, refreshed.Status)
+			require.InDelta(t, 10, refreshed.PaidAmount, 0.01)
+			require.InDelta(t, 90, refreshed.OutstandingAmount, 0.01)
+		})
+	}
+}
+
+func TestCancelSaleBlocksOrderWithActiveChildInvoice(t *testing.T) {
+	db := openSalesDeleteTestDB(t)
+
+	user := models.User{
+		Username:  "sales-order-cancel-guard",
+		Email:     "sales-order-cancel-guard@test.local",
+		Password:  "secret",
+		Role:      "sales",
+		FirstName: "Sales Order Guard",
+	}
+	require.NoError(t, db.Create(&user).Error)
+
+	customer := models.Contact{Code: "CUST-ORDER", Name: "PT Order", Type: "CUSTOMER"}
+	require.NoError(t, db.Create(&customer).Error)
+
+	order := models.Sale{
+		Code:        "SO-ORDER-001",
+		CustomerID:  customer.ID,
+		UserID:      user.ID,
+		Type:        models.SaleTypeOrder,
+		Date:        time.Date(2026, 3, 24, 12, 30, 0, 0, time.UTC),
+		Status:      models.SaleStatusCompleted,
+		TotalAmount: 100,
+	}
+	require.NoError(t, db.Create(&order).Error)
+
+	childInvoice := models.Sale{
+		Code:          "INV-ORDER-001",
+		CustomerID:    customer.ID,
+		UserID:        user.ID,
+		SourceOrderID: &order.ID,
+		Type:          models.SaleTypeInvoice,
+		Date:          time.Date(2026, 3, 24, 13, 0, 0, 0, time.UTC),
+		Status:        models.SaleStatusInvoiced,
+		TotalAmount:   100,
+	}
+	require.NoError(t, db.Create(&childInvoice).Error)
+
+	svc := newSalesDeleteTestService(db)
+	err := svc.CancelSale(order.ID, "Customer changed plan", user.ID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "sudah memiliki invoice aktif")
+
+	var refreshedOrder models.Sale
+	require.NoError(t, db.First(&refreshedOrder, order.ID).Error)
+	require.Equal(t, models.SaleStatusCompleted, refreshedOrder.Status)
+
+	var refreshedInvoice models.Sale
+	require.NoError(t, db.First(&refreshedInvoice, childInvoice.ID).Error)
+	require.Equal(t, models.SaleStatusInvoiced, refreshedInvoice.Status)
+}
+
+func TestCancelSaleAllowsDraftWithoutFinancialTrail(t *testing.T) {
+	db := openSalesDeleteTestDB(t)
+
+	user := models.User{
+		Username:  "sales-draft-cancel",
+		Email:     "sales-draft-cancel@test.local",
+		Password:  "secret",
+		Role:      "sales",
+		FirstName: "Sales Draft",
+	}
+	require.NoError(t, db.Create(&user).Error)
+
+	customer := models.Contact{Code: "CUST-DRAFT", Name: "PT Draft", Type: "CUSTOMER"}
+	require.NoError(t, db.Create(&customer).Error)
+
+	sale := models.Sale{
+		Code:              "SO-DRAFT-001",
+		CustomerID:        customer.ID,
+		UserID:            user.ID,
+		Date:              time.Date(2026, 3, 24, 13, 0, 0, 0, time.UTC),
+		Status:            models.SaleStatusDraft,
+		TotalAmount:       100,
+		OutstandingAmount: 100,
+		InternalNotes:     "Original note",
+	}
+	require.NoError(t, db.Create(&sale).Error)
+
+	svc := newSalesDeleteTestService(db)
+	require.NoError(t, svc.CancelSale(sale.ID, "Customer changed plan", user.ID))
+
+	var refreshed models.Sale
+	require.NoError(t, db.First(&refreshed, sale.ID).Error)
+	require.Equal(t, models.SaleStatusCancelled, refreshed.Status)
+	require.InDelta(t, 100, refreshed.TotalAmount, 0.01)
+	require.InDelta(t, 0, refreshed.PaidAmount, 0.01)
+	require.InDelta(t, 0, refreshed.OutstandingAmount, 0.01)
+	require.Contains(t, refreshed.InternalNotes, "Original note")
+	require.Contains(t, refreshed.InternalNotes, "Customer changed plan")
 }
 
 func openSalesDeleteTestDB(t *testing.T) *gorm.DB {
@@ -269,6 +432,7 @@ func openSalesDeleteTestDB(t *testing.T) *gorm.DB {
 		&models.Sale{},
 		&models.SaleItem{},
 		&models.SalePayment{},
+		&models.PaymentAllocation{},
 		&models.SSOTJournalEntry{},
 		&models.SSOTJournalLine{},
 	))

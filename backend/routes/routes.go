@@ -670,6 +670,8 @@ func SetupRoutes(r *gin.Engine, db *gorm.DB, startupService *services.StartupSer
 
 			// Initialize Sales Service V2 (clean implementation with proper status-based journal posting)
 			salesServiceV2 := services.NewSalesServiceV2(db, salesRepo, salesJournalServiceV2, salesJournalServiceSSOT, stockService, stockMonitoringService, notificationService, settingsService, invoiceNumberService)
+			salesPromotionService := services.NewSalesPromotionService(db)
+			salesPromotionController := controllers.NewSalesPromotionController(salesPromotionService)
 
 			// Initialize Payment repositories, services and controllers
 			paymentRepo := repositories.NewPaymentRepository(db)
@@ -794,7 +796,7 @@ func SetupRoutes(r *gin.Engine, db *gorm.DB, startupService *services.StartupSer
 				sales.POST("/:id/integrated-payment", rbacMgr.RequireAnyPermission("sales:edit", "payments:create"), periodValidationMiddleware.ValidateTransactionPeriod(), salesController.CreateIntegratedPayment)
 
 				// Returns management
-				sales.POST("/:id/returns", rbacMgr.RequireAnyPermission("sales:edit", "sales:create"), periodValidationMiddleware.ValidateTransactionPeriod(), salesController.CreateSaleReturn)
+				sales.POST("/:id/returns", rbacMgr.RequireAnyPermission("sales:approve"), periodValidationMiddleware.ValidateTransactionPeriod(), salesController.CreateSaleReturn)
 				sales.GET("/returns", permMiddleware.CanView("sales"), salesController.GetSaleReturns)
 
 				// Analytics and reporting
@@ -811,6 +813,19 @@ func SetupRoutes(r *gin.Engine, db *gorm.DB, startupService *services.StartupSer
 				// Customer portal
 				sales.GET("/customer/:customer_id", permMiddleware.CanView("sales"), salesController.GetCustomerSales)
 				sales.GET("/customer/:customer_id/invoices", permMiddleware.CanView("sales"), salesController.GetCustomerInvoices)
+			}
+
+			// Sales Promotion is a local commercial-rule catalogue for the demo.
+			// It intentionally uses the established Sales permission module until a
+			// dedicated promotion permission is introduced.
+			salesPromotions := protected.Group("/sales-promotions")
+			{
+				salesPromotions.GET("", permMiddleware.CanView("sales"), salesPromotionController.List)
+				salesPromotions.GET("/preview", permMiddleware.CanView("sales"), salesPromotionController.Preview)
+				salesPromotions.POST("/preview", permMiddleware.CanView("sales"), salesPromotionController.Preview)
+				salesPromotions.POST("", permMiddleware.CanCreate("sales"), salesPromotionController.Create)
+				salesPromotions.PUT("/:id", permMiddleware.CanEdit("sales"), salesPromotionController.Update)
+				salesPromotions.DELETE("/:id", permMiddleware.CanDelete("sales"), salesPromotionController.Delete)
 			}
 
 			// Initialize Invoice Type Controller

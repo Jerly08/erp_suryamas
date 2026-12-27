@@ -1,6 +1,7 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useColorMode } from '@chakra-ui/react';
 
 type Theme = 'light' | 'dark';
 const THEME_STORAGE_KEY = 'theme';
@@ -29,6 +30,23 @@ interface ThemeProviderProps {
 export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
   const [theme, setTheme] = useState<Theme>('light');
   const [mounted, setMounted] = useState(false);
+  const { colorMode, setColorMode } = useColorMode();
+
+  const applyTheme = useCallback((newTheme: Theme) => {
+    if (typeof document === 'undefined') return;
+
+    const root = document.documentElement;
+    root.classList.remove('light', 'dark');
+    root.classList.add(newTheme);
+    root.setAttribute('data-theme', newTheme);
+
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, newTheme);
+      localStorage.setItem(CHAKRA_COLOR_MODE_KEY, newTheme);
+    } catch (error) {
+      console.warn('Cannot save theme to localStorage');
+    }
+  }, []);
 
   useEffect(() => {
     // Initialize theme
@@ -57,24 +75,16 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     };
 
     initTheme();
-  }, []);
+  }, [applyTheme]);
 
-  const applyTheme = (newTheme: Theme) => {
-    if (typeof document === 'undefined') return;
-    
-    const root = document.documentElement;
-    root.classList.remove('light', 'dark');
-    root.classList.add(newTheme);
-    root.setAttribute('data-theme', newTheme);
-    
-    // Store in localStorage
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, newTheme);
-      localStorage.setItem(CHAKRA_COLOR_MODE_KEY, newTheme);
-    } catch (error) {
-      console.warn('Cannot save theme to localStorage');
+  // Keep Chakra's colour mode aligned with the application theme. Previously
+  // only the navigation bar did this, so screens without it could render with
+  // dark CSS variables but light Chakra component colours (or vice versa).
+  useEffect(() => {
+    if (mounted && colorMode !== theme) {
+      setColorMode(theme);
     }
-  };
+  }, [colorMode, mounted, setColorMode, theme]);
 
   const toggleTheme = () => {
     const newTheme = theme === 'light' ? 'dark' : 'light';

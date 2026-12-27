@@ -16,10 +16,12 @@ func NewStatusValidationHelper() *StatusValidationHelper {
 
 // ShouldAllowPayment checks if payment is allowed for given sale status
 // KONSISTENSI DENGAN SalesJournalServiceV2.ShouldPostToJournal
-// Hanya INVOICED, OVERDUE, dan PAID yang diizinkan
+// INVOICED, OVERDUE, PARTIALLY_PAID, dan PAID menjaga kompatibilitas dengan
+// receipt historis. Paid tetap akan ditolak oleh alokasi bila tidak memiliki
+// saldo piutang, sedangkan PARTIALLY_PAID harus dapat menerima pelunasan sisa.
 func (h *StatusValidationHelper) ShouldAllowPayment(saleStatus string) bool {
 	// Menggunakan logika yang sama dengan SalesJournalServiceV2
-	allowedStatuses := []string{"INVOICED", "PAID", "OVERDUE"}
+	allowedStatuses := []string{"INVOICED", "OVERDUE", "PARTIALLY_PAID", "PAID"}
 	for _, allowed := range allowedStatuses {
 		if saleStatus == allowed {
 			return true
@@ -31,7 +33,7 @@ func (h *StatusValidationHelper) ShouldAllowPayment(saleStatus string) bool {
 // ValidatePaymentAllocation validates if payment allocation is allowed for sale status
 func (h *StatusValidationHelper) ValidatePaymentAllocation(saleStatus string, saleID uint) error {
 	if !h.ShouldAllowPayment(saleStatus) {
-		return fmt.Errorf("payment allocation not allowed for sale #%d with status '%s' - only INVOICED/OVERDUE/PAID are allowed (consistent with SalesJournalServiceV2)", saleID, saleStatus)
+		return fmt.Errorf("payment allocation not allowed for sale #%d with status '%s' - only INVOICED/OVERDUE/PARTIALLY_PAID/PAID are allowed (consistent with SalesJournalServiceV2)", saleID, saleStatus)
 	}
 	return nil
 }
@@ -51,5 +53,5 @@ func (h *StatusValidationHelper) ValidateDeprecatedMethodUsage(methodName string
 
 // GetValidStatusesForPayment returns list of valid statuses for payment allocation
 func (h *StatusValidationHelper) GetValidStatusesForPayment() []string {
-	return []string{"INVOICED", "PAID", "OVERDUE"}
+	return []string{"INVOICED", "OVERDUE", "PARTIALLY_PAID", "PAID"}
 }
