@@ -293,7 +293,8 @@ const SaleDetailPage: React.FC = () => {
           ? "Tidak ada PPh23"
           : "Siap dipost";
   const pphStatus = sale ? getSalePPhStatus(sale) : null;
-  const hasOutstandingAmount = !!sale && (sale.outstanding_amount || 0) > 0;
+  const completedOrder = sale?.type === "ORDER" && sale.status === "COMPLETED";
+  const hasOutstandingAmount = !!sale && !completedOrder && (sale.outstanding_amount || 0) > 0;
   const canReceivePayment =
     hasOutstandingAmount &&
     (sale?.status === "INVOICED" || sale?.status === "OVERDUE");
@@ -675,9 +676,11 @@ const SaleDetailPage: React.FC = () => {
                         {salesService.formatCurrency(item.unit_price || 0)}
                       </Td>
                       <Td isNumeric>
-                        {item.discount_percent
-                          ? `${item.discount_percent}%`
-                          : t("sales.detail.noDiscount")}
+                        {item.discount_amount > 0 && (sale.promotion_discount_amount || 0) > 0
+                          ? salesService.formatCurrency(item.discount_amount)
+                          : item.discount_percent
+                            ? `${item.discount_percent}%`
+                            : t("sales.detail.noDiscount")}
                       </Td>
                       <Td isNumeric fontWeight="medium">
                         {salesService.formatCurrency(
@@ -699,6 +702,12 @@ const SaleDetailPage: React.FC = () => {
           </CardHeader>
           <CardBody>
             <VStack spacing={4} align="stretch">
+              {sale.promotion_summary && (
+                <Flex justify="space-between" gap={3} wrap="wrap" fontSize="sm">
+                  <Text>{t("sales.detail.appliedPromotions")}</Text>
+                  <Text fontWeight="medium">{sale.promotion_summary}</Text>
+                </Flex>
+              )}
               {/* Subtotal */}
               <Flex justify="space-between">
                 <Text>{t("sales.detail.subtotal")}:</Text>
@@ -854,20 +863,26 @@ const SaleDetailPage: React.FC = () => {
                   {salesService.formatCurrency(sale.total_amount || 0)}
                 </Text>
               </Flex>
-              <Flex justify="space-between">
-                <Text color="green.600">{t("sales.detail.paidAmount")}:</Text>
-                <Text fontWeight="medium" color="green.600">
-                  {salesService.formatCurrency(sale.paid_amount || 0)}
-                </Text>
-              </Flex>
-              <Flex justify="space-between" fontSize="lg">
-                <Text fontWeight="bold" color="orange.600">
-                  {t("sales.detail.outstanding")}:
-                </Text>
-                <Text fontWeight="bold" color="orange.600">
-                  {salesService.formatCurrency(sale.outstanding_amount || 0)}
-                </Text>
-              </Flex>
+              {completedOrder ? (
+                <Text fontSize="sm">{t("sales.detail.paymentOnInvoice")}</Text>
+              ) : (
+                <>
+                  <Flex justify="space-between">
+                    <Text color="green.600">{t("sales.detail.paidAmount")}:</Text>
+                    <Text fontWeight="medium" color="green.600">
+                      {salesService.formatCurrency(sale.paid_amount || 0)}
+                    </Text>
+                  </Flex>
+                  <Flex justify="space-between" fontSize="lg">
+                    <Text fontWeight="bold" color="orange.600">
+                      {t("sales.detail.outstanding")}:
+                    </Text>
+                    <Text fontWeight="bold" color="orange.600">
+                      {salesService.formatCurrency(sale.outstanding_amount || 0)}
+                    </Text>
+                  </Flex>
+                </>
+              )}
             </VStack>
           </CardBody>
         </Card>

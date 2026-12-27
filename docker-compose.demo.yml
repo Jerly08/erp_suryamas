@@ -1,0 +1,51 @@
+# Dedicated local presentation environment. No connections to the main ERP.
+name: suryamas_presentasi
+services:
+  db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: erp_suryamas_demo
+      POSTGRES_PASSWORD: ${DEMO_DB_PASSWORD:?Provide a local demo DB password}
+    volumes:
+      - demo_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d erp_suryamas_demo"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://postgres:${DEMO_DB_PASSWORD}@db:5432/erp_suryamas_demo?sslmode=disable
+      GIN_MODE: release
+      ENVIRONMENT: development
+      JWT_SECRET: ${DEMO_JWT_SECRET:?Provide a local demo JWT secret}
+      JWT_REFRESH_SECRET: ${DEMO_REFRESH_SECRET:?Provide a local demo refresh secret}
+      SESSION_SECRET: ${DEMO_SESSION_SECRET:?Provide a local demo session secret}
+      ADMIN_SEED_PASSWORD: ${DEMO_ADMIN_PASSWORD:?Provide a local demo password}
+      COOKIE_SECURE: "false"
+      COOKIE_HTTP_ONLY: "true"
+      ENABLE_HTTPS: "false"
+      FRONTEND_URL: http://localhost:3020
+      ALLOWED_ORIGINS: http://localhost:3020,http://127.0.0.1:3020
+      TZ: Asia/Jakarta
+    depends_on:
+      db:
+        condition: service_healthy
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://backend:8080
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://backend:8080
+      NEXT_PUBLIC_API_URL: http://backend:8080
+    ports:
+      - "127.0.0.1:3020:3000"
+    depends_on:
+      - backend
+volumes:
+  demo_data:

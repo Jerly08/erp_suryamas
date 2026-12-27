@@ -3,6 +3,12 @@ import React, { useEffect, useState, useRef } from "react";
 import {
   Alert,
   AlertIcon,
+  AlertDialog,
+  AlertDialogBody,
+  AlertDialogContent,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogOverlay,
   Badge,
   Box,
   Button,
@@ -193,6 +199,15 @@ export default function Manufacturing() {
   const toast = useToast();
   const [data, setData] = useState<Overview>();
   const [error, setError] = useState("");
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const [pending, setPending] = useState<{
+    title: string;
+    details: string[];
+    warning: string;
+    confirm: string;
+    destructive?: boolean;
+    submit: () => void;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState(0);
   const [selected, select] = useState(0);
@@ -392,38 +407,60 @@ export default function Manufacturing() {
         variant={journal || action === "reserve" ? "solid" : "outline"}
         isDisabled={busy || !date || disabled}
         onClick={() => {
-          if (
-            (journal || action === "cancel") &&
-            !window.confirm(
-              labels[action] +
-                " · " +
-                mo(o.id) +
-                "? " +
-                (journal
-                  ? t(
-                      "Stok dan jurnal akan langsung diperbarui.",
-                      "Stock and ledger will be updated immediately.",
-                    )
-                  : ""),
-            )
-          )
-            return;
-          void save("/orders/" + o.id + "/" + action, {
-            date,
-            note,
-            version: o.version,
-            quantity: journal ? Number(qty) : 0,
-            ...(action === "issue"
-              ? {
-                  labor_hours: hours || "0",
-                  labor: labor || "0",
-                  overhead: overhead || "0",
-                  inputs: o.lines.map((l) => ({
-                    product_id: l.product_id,
-                    ...actualInput(o, l),
-                  })),
-                }
-              : {}),
+          const submit = () =>
+            void save("/orders/" + o.id + "/" + action, {
+              date,
+              note,
+              version: o.version,
+              quantity: journal ? Number(qty) : 0,
+              ...(action === "issue"
+                ? {
+                    labor_hours: hours || "0",
+                    labor: labor || "0",
+                    overhead: overhead || "0",
+                    inputs: o.lines.map((l) => ({
+                      product_id: l.product_id,
+                      ...actualInput(o, l),
+                    })),
+                  }
+                : {}),
+            });
+          if (!journal && action !== "cancel") return submit();
+          const details = [name(o.product_id)];
+          if (journal)
+            details.push(
+              `${date} · ${qty} ${products.get(o.product_id)?.unit ?? ""}`,
+            );
+          if (action === "issue") {
+            for (const line of o.lines) {
+              const input = actualInput(o, line);
+              details.push(
+                `${name(line.product_id)} · ${input.quantity} ${input.unit}`,
+              );
+            }
+            details.push(
+              laborLabel +
+                " " +
+                money(labor) +
+                " · Overhead " +
+                money(overhead),
+            );
+          }
+          setPending({
+            title: labels[action] + " · " + mo(o.id),
+            details,
+            warning: journal
+              ? t(
+                  "Stok dan jurnal akan langsung diperbarui. Perintah yang sudah berjalan tidak dapat dibatalkan.",
+                  "Stock and journals will be updated immediately. Orders in progress cannot be cancelled.",
+                )
+              : t(
+                  "Reservasi bahan untuk perintah ini akan dilepas.",
+                  "Material reservations for this order will be released.",
+                ),
+            confirm: labels[action],
+            destructive: action === "cancel",
+            submit,
           });
         }}
       >
@@ -548,19 +585,22 @@ export default function Manufacturing() {
                         value={p.production_kind || ""}
                         onChange={(e) => {
                           const kind = e.target.value;
-                          if (
-                            p.is_assembly &&
-                            !window.confirm(
-                              t(
-                                "Aktifkan stok produksi permanen untuk ",
-                                "Enable permanent production stock for ",
-                              ) +
-                                p.code +
-                                "?",
-                            )
-                          )
-                            return;
-                          void save("/products/" + p.id, { kind });
+                          const submit = () =>
+                            void save("/products/" + p.id, { kind });
+                          if (!p.is_assembly) return submit();
+                          setPending({
+                            title: t(
+                              "Aktifkan stok produksi",
+                              "Enable production stock",
+                            ),
+                            details: [name(p.id), kinds[kind]],
+                            warning: t(
+                              "Klasifikasi ini permanen untuk SKU tersebut.",
+                              "This classification is permanent for this SKU.",
+                            ),
+                            confirm: t("Aktifkan", "Enable"),
+                            submit,
+                          });
                         }}
                       >
                         <option value="" disabled>
@@ -1124,6 +1164,47 @@ export default function Manufacturing() {
           </>
         )}
       </Stack>
+      <AlertDialog
+        isOpen={!!pending}
+        leastDestructiveRef={cancelRef}
+        onClose={() => setPending(null)}
+        isCentered
+        scrollBehavior="inside"
+      >
+        <AlertDialogOverlay>
+          <AlertDialogContent mx={4} bg={panel}>
+            <AlertDialogHeader>{pending?.title}</AlertDialogHeader>
+            <AlertDialogBody>
+              <Stack spacing={3}>
+                {pending?.details.map((detail, i) => (
+                  <Text key={i} fontWeight={i === 0 ? "semibold" : "normal"}>
+                    {detail}
+                  </Text>
+                ))}
+                <Alert status="warning" rounded="md" fontSize="sm">
+                  <AlertIcon />
+                  {pending?.warning}
+                </Alert>
+              </Stack>
+            </AlertDialogBody>
+            <AlertDialogFooter gap={3}>
+              <Button ref={cancelRef} onClick={() => setPending(null)}>
+                {t("Kembali", "Back")}
+              </Button>
+              <Button
+                colorScheme={pending?.destructive ? "red" : "blue"}
+                isDisabled={busy}
+                onClick={() => {
+                  setPending(null);
+                  pending?.submit();
+                }}
+              >
+                {pending?.confirm}
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialogOverlay>
+      </AlertDialog>
     </SimpleLayout>
   );
 }

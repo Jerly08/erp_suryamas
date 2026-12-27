@@ -1229,6 +1229,8 @@
       "financialSummary": "Ringkasan Keuangan",
       "subtotal": "Subtotal",
       "discountLabel": "Diskon",
+      "appliedPromotions": "Promo yang sudah diperhitungkan",
+      "paymentOnInvoice": "Lihat pembayaran dan sisa tagihan pada invoice pesanan ini.",
       "shippingCost": "Biaya Pengiriman",
       "ppn": "PPN",
       "pph21": "PPh 21",

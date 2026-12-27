@@ -164,11 +164,11 @@ const isPromotionProduct = (product: Product): product is PromotionProduct =>
   typeof product.id === "number" && Number.isInteger(product.id) && product.id > 0;
 
 const productTargetLabel = (product: PromotionProduct): string =>
-  [
-    product.code?.trim() || "—",
-    product.sku?.trim() || "—",
+  Array.from(new Set([
+    product.code?.trim(),
+    product.sku?.trim(),
     product.name?.trim() || `Produk #${product.id}`,
-  ].join(" · ");
+  ].filter(Boolean))).join(" · ");
 
 const productSearchText = (product: PromotionProduct): string =>
   [product.code, product.sku, product.name].filter(Boolean).join(" ").toLocaleLowerCase();
@@ -264,9 +264,9 @@ const buildPayload = (draft: PromotionDraft): SalesPromotionUpsertRequest => ({
   end_date: toApiDate(draft.end_date),
   is_active: draft.is_active,
   scopes: draft.scopes,
-  customer_ids: parseIdList(draft.customer_ids),
-  product_ids: parseIdList(draft.product_ids),
-  invoice_ids: parseIdList(draft.invoice_ids),
+  customer_ids: draft.scopes.includes("CUSTOMER") ? parseIdList(draft.customer_ids) : [],
+  product_ids: draft.scopes.includes("PRODUCT") ? parseIdList(draft.product_ids) : [],
+  invoice_ids: draft.scopes.includes("INVOICE") ? parseIdList(draft.invoice_ids) : [],
   minimum_amount: Number(draft.minimum_amount) || 0,
   discount_type: draft.discount_type,
   discount_value: Number(draft.discount_value) || 0,
@@ -766,8 +766,9 @@ const SalesPromotionManagement: React.FC = () => {
                 </FormControl>
               </SimpleGrid>
 
-              <FormControl isRequired>
-                <FormLabel>Scope promosi</FormLabel>
+              {/* validateDraft checks the group and selected targets, not individual controls. */}
+              <FormControl as="fieldset">
+                <FormLabel as="legend">Cakupan promosi *</FormLabel>
                 <HStack spacing={{ base: 3, md: 6 }} wrap="wrap">
                   {(Object.keys(scopeLabels) as PromotionScope[]).map((scope) => (
                     <Checkbox key={scope} colorScheme="purple" isChecked={draft.scopes.includes(scope)} onChange={() => toggleScope(scope)}>
@@ -775,7 +776,7 @@ const SalesPromotionManagement: React.FC = () => {
                     </Checkbox>
                   ))}
                 </HStack>
-                <FormHelperText>Scope dapat dikombinasikan, misalnya customer tertentu untuk produk tertentu.</FormHelperText>
+                <FormHelperText>Pilih minimal satu cakupan. Anda bisa menggabungkan pelanggan dan produk tertentu.</FormHelperText>
               </FormControl>
 
               <SimpleGrid columns={{ base: 1, md: 3 }} spacing={4}>
@@ -785,10 +786,9 @@ const SalesPromotionManagement: React.FC = () => {
                   <FormHelperText>Pisahkan dengan koma; kosong berarti semua customer.</FormHelperText>
                 </FormControl>
                 <FormControl
-                  isRequired={draft.scopes.includes("PRODUCT")}
                   isDisabled={!draft.scopes.includes("PRODUCT")}
                 >
-                  <FormLabel>Produk yang berlaku</FormLabel>
+                  <FormLabel>Produk yang berlaku{draft.scopes.includes("PRODUCT") ? " *" : ""}</FormLabel>
                   <Box ref={productPickerRef} position="relative">
                     <InputGroup>
                       <InputLeftElement pointerEvents="none"><FiSearch color="gray" /></InputLeftElement>
@@ -925,7 +925,7 @@ const SalesPromotionManagement: React.FC = () => {
                   <NumberInput min={0} value={draft.minimum_amount} onChange={(value) => setDraft((current) => ({ ...current, minimum_amount: value }))}>
                     <NumberInputField placeholder="0" />
                   </NumberInput>
-                  <FormHelperText>Contoh: 5000000 untuk promo pembelian di atas Rp5 juta.</FormHelperText>
+                  <FormHelperText>Nilai minimum ikut mendapat promo. Untuk pembelian di atas Rp5 juta, isi 5000001.</FormHelperText>
                 </FormControl>
                 <FormControl>
                   <FormLabel>Tipe diskon</FormLabel>

@@ -376,6 +376,9 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
         if (product) {
             setValue(`items.${index}.component_product_id`, pId);
             setValue(`items.${index}.unit_price`, componentPrice(product));
+            if (!watchedItems[index]?.category_str?.trim() && product.category?.name) {
+                setValue(`items.${index}.category_str`, product.category.name, { shouldValidate: true });
+            }
             setValue(`items.${index}.base_unit`, product.unit || '');
             // Auto-fill current stock — user can see if order is needed
             setValue(`items.${index}.base_quantity`, (product.stock ?? 0) - (product.reserved_production || 0));
@@ -663,7 +666,10 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                                 />
                                                             </Td>
                                                             <Td>
-                                                                <Input size="sm" {...register(`items.${index}.category_str`)} placeholder="e.g. A. Kelengkapan" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                                                <FormControl isInvalid={!!errors.items?.[index]?.category_str}>
+                                                                    <Input size="sm" {...register(`items.${index}.category_str`)} placeholder="e.g. Modul LED" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                                                    <FormErrorMessage>{errors.items?.[index]?.category_str?.message}</FormErrorMessage>
+                                                                </FormControl>
                                                             </Td>
                                                             <Td>
                                                                 {/* Stok / Unit: read-only, auto-filled from product stock */}

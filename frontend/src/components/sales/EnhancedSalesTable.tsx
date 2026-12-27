@@ -470,7 +470,9 @@ const EnhancedSalesTable: React.FC<SalesTableProps> = ({
                               : "green.600"
                           }
                         >
-                          {formatCurrency(sale.outstanding_amount)}
+                          {sale.type === "ORDER" && workflowStatus === "COMPLETED"
+                            ? "—"
+                            : formatCurrency(sale.outstanding_amount)}
                         </Text>
                       </Td>
                       <Td borderColor={borderColor} py={3}>

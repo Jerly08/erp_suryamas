@@ -1460,6 +1460,8 @@
       "financialSummary": "Financial Summary",
       "subtotal": "Subtotal",
       "discountLabel": "Discount",
+      "appliedPromotions": "Promotions already applied",
+      "paymentOnInvoice": "See this order’s invoice for payments and the outstanding balance.",
       "shippingCost": "Shipping Cost",
       "ppn": "PPN",
       "pph21": "PPh 21",
