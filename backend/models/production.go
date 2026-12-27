@@ -51,6 +51,7 @@ type ProductionMaterial struct {
 }
 
 type ProductionEvent struct {
+	ReversesID        *uint           `json:"reverses_id,omitempty"`
 	ID                uint            `json:"id"`
 	OrderID           uint            `json:"order_id"`
 	Action            string          `json:"action"`

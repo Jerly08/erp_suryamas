@@ -79,7 +79,14 @@ const EnhancedPurchaseTable: React.FC<PurchaseTableProps> = ({
   canDelete = false,
   userRole,
 }) => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  const localText = (id: string, en: string) => language === 'id' ? id : en;
+  const pphLabels = {
+    NONE: localText('Tanpa PPh', 'No withholding tax'),
+    PAID: localText('Lunas', 'Paid'),
+    UNPAID: localText('Belum dibayar', 'Unpaid'),
+    PARTIAL_PAID: localText('Dibayar sebagian', 'Partially paid'),
+  };
 
   // Theme colors with improved compatibility - using Chakra theme tokens with CSS variable fallbacks
   const headingColor = useColorModeValue('gray.800', 'gray.100');
@@ -144,7 +151,7 @@ const EnhancedPurchaseTable: React.FC<PurchaseTableProps> = ({
     const statusKey = status.toLowerCase();
     const translationKey = `purchases.statuses.${statusKey}`;
     if (statusKey === 'pending_finance_revision') {
-      return 'MENUNGGU REVISI FINANCE STAFF';
+      return localText('Menunggu revisi staf keuangan', 'Pending finance staff revision');
     }
     const fallback = status.replace(/_/g, ' ').toUpperCase();
     return translateOrFallback(translationKey, fallback);
@@ -194,13 +201,13 @@ const EnhancedPurchaseTable: React.FC<PurchaseTableProps> = ({
                 <Tr>
                   <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{translateOrFallback('purchases.table.purchaseNumber', 'PURCHASE #')}</Th>
                   <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{translateOrFallback('purchases.table.vendor', 'VENDOR')}</Th>
-                  <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">PR / Divisi / Project</Th>
+                  <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{localText('PR / Divisi / Proyek', 'PR / Department / Project')}</Th>
                   <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{translateOrFallback('purchases.table.date', 'DATE')}</Th>
                   <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{translateOrFallback('purchases.table.total', 'TOTAL')}</Th>
                   <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{translateOrFallback('purchases.table.paidAmount', 'PAID AMOUNT')}</Th>
                   <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{translateOrFallback('purchases.table.outstanding', 'OUTSTANDING')}</Th>
                   <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{translateOrFallback('purchases.table.status', 'STATUS')}</Th>
-                  <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">STATUS PPH</Th>
+                  <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{localText('Status PPh', 'PPh status')}</Th>
                   <Th color={textColor} borderColor={borderColor} fontSize="xs" fontWeight="bold">{translateOrFallback('purchases.table.approvalStatus', 'APPROVAL STATUS')}</Th>
                   <Th
                     color={textColor}
@@ -259,12 +266,12 @@ const EnhancedPurchaseTable: React.FC<PurchaseTableProps> = ({
                                   fontWeight="semibold"
                                   noOfLines={2}
                                 >
-                                  Judul: {getPurchaseRequestTitle(purchase)}
+                                  {localText('Judul', 'Title')}: {getPurchaseRequestTitle(purchase)}
                                 </Text>
                               )}
                               {getPurchaseRequestDepartment(purchase) && (
                                 <Text fontSize="xs" color={textColor} noOfLines={1}>
-                                  Divisi: {getPurchaseRequestDepartment(purchase)}
+                                  {localText('Divisi', 'Department')}: {getPurchaseRequestDepartment(purchase)}
                                 </Text>
                               )}
                             </>
@@ -325,7 +332,7 @@ const EnhancedPurchaseTable: React.FC<PurchaseTableProps> = ({
                           borderRadius="md"
                           fontSize="xs"
                         >
-                          {pphStatus.label}
+                          {pphLabels[pphStatus.status]}
                         </Badge>
                         {pphStatus.totalAmount > 0 && (
                           <Text fontSize="xs" color={textColor}>
@@ -334,7 +341,7 @@ const EnhancedPurchaseTable: React.FC<PurchaseTableProps> = ({
                         )}
                         {pphStatus.outstandingAmount > 0 && (
                           <Text fontSize="xs" color="orange.500">
-                            Sisa: {formatCurrency(pphStatus.outstandingAmount)}
+                            {localText('Sisa', 'Remaining')}: {formatCurrency(pphStatus.outstandingAmount)}
                           </Text>
                         )}
                       </Flex>

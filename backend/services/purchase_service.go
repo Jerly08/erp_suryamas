@@ -552,7 +552,7 @@ func (s *PurchaseService) CreatePurchase(request models.PurchaseCreateRequest, u
 	}
 
 	// Generate purchase code
-	code, err := s.generatePurchaseCode()
+	code, err := s.generatePurchaseCode(request.Date)
 	if err != nil {
 		fmt.Printf("? Failed to generate purchase code for vendor %d: %v\n", request.VendorID, err)
 		return nil, fmt.Errorf("failed to generate purchase code: %v", err)
@@ -1929,7 +1929,10 @@ func (s *PurchaseService) CreatePurchaseReceipt(request models.PurchaseReceiptRe
 	}
 
 	// Generate receipt number
-	receiptNumber := s.generateReceiptNumber()
+	receiptNumber, err := s.generateReceiptNumber(request.ReceivedDate)
+	if err != nil {
+		return nil, err
+	}
 
 	// Create receipt
 	receipt := &models.PurchaseReceipt{
@@ -2933,31 +2936,37 @@ func (s *PurchaseService) postFinalApprovedPurchase(purchaseID uint) error {
 		return fmt.Errorf("purchase %s belum lengkap GL/COA accounting", purchase.Code)
 	}
 
-	// 1. Update product stock
-	fmt.Printf("?? Updating product stock for approved purchase %d\n", purchaseID)
-	affectedProductIDs, err := s.updateProductStockOnApproval(purchase)
-	if err != nil {
-		fmt.Printf("?? Warning: Failed to update product stock: %v\n", err)
-		// Continue processing even if stock update fails
-	} else {
-		fmt.Printf("? Successfully updated product stock\n")
-	}
-
-	// 2. Create journal entries - PRIORITIZE SSOT (no double posting)
-	fmt.Printf("??? Creating journal entries for approved purchase %s (ONLY using SSOT)\n", purchase.Code)
-	purchaseJournalCreated := false
-
-	// Use SSOT service exclusively
-	if s.journalServiceSSOT != nil {
-		if err := s.journalServiceSSOT.CreatePurchaseJournal(purchase, nil); err != nil {
-			return fmt.Errorf("failed to post purchase journal: %w", err)
-		} else {
-			purchaseJournalCreated = true
-			fmt.Printf("? [SSOT] Created purchase journal entries for Balance Sheet integration\n")
+	// Stock, the inventory card and the purchase journal must commit together.
+	affectedProductIDs := make(map[uint]struct{})
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		var locked models.Purchase
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, purchase.ID).Error; err != nil {
+			return err
 		}
-	} else {
-		// No SSOT service available
-		fmt.Printf("?? SSOT journal service not available, skipping journal creation\n")
+		if s.journalServiceSSOT == nil {
+			return errors.New("purchase journal service unavailable")
+		}
+		if !s.journalServiceSSOT.ShouldPostToJournal(locked.Status) || locked.Status != purchase.Status {
+			return fmt.Errorf("purchase %s is not approved", purchase.Code)
+		}
+		if err := CheckClosedPeriod(tx, purchase.Date); err != nil {
+			return err
+		}
+		// Earlier versions wrote the journal without an inventory card.
+		// Retrying those orders must never add the same stock twice.
+		var existing int64
+		if err := tx.Model(&models.SSOTJournalEntry{}).Where("source_type = ? AND source_id = ?", models.SSOTSourceTypePurchase, purchase.ID).Count(&existing).Error; err != nil {
+			return err
+		}
+		if existing > 0 {
+			return nil
+		}
+		if err := updateProductStockOnApproval(tx, purchase, affectedProductIDs); err != nil {
+			return err
+		}
+		return s.journalServiceSSOT.CreatePurchaseJournal(purchase, tx)
+	}); err != nil {
+		return fmt.Errorf("failed to post purchase inventory and journal: %w", err)
 	}
 
 	// 3. Update cash/bank balance for immediate payment methods
@@ -3026,9 +3035,6 @@ func (s *PurchaseService) postFinalApprovedPurchase(purchaseID uint) error {
 	// 8. Settle any open sales backorders now that inventory is available.
 	// Even when the purchase journal already existed or was skipped as duplicate,
 	// the stock may still need to be allocated to sales waiting fulfillment.
-	if !purchaseJournalCreated {
-		fmt.Printf("?? Purchase journal was not newly posted for %s; attempting sales backorder settlement against current stock\n", purchase.Code)
-	}
 	fmt.Printf("?? Settling sales backorders from approved purchase %s\n", purchase.Code)
 	backorderAffectedProductIDs, settlementErr := s.settleBackordersForApprovedPurchase(purchase)
 	if settlementErr != nil {
@@ -3353,6 +3359,53 @@ func (s *PurchaseService) cleanupAutoCreatedAssetsFromPurchase(purchase *models.
 	return nil
 }
 
+// Reverse only movements posted by this PO. Older posted purchases may
+// have a journal but no card. A rejected draft has neither.
+func reversePurchaseStock(tx *gorm.DB, purchase *models.Purchase, posted bool, affected map[uint]struct{}) error {
+	var cards []models.Inventory
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("reference_type = ? AND reference_id = ? AND type = ?", "PURCHASE", purchase.ID, models.InventoryTypeIn).
+		Order("id DESC").Find(&cards).Error; err != nil {
+		return err
+	}
+	if len(cards) == 0 && posted {
+		for _, item := range purchase.PurchaseItems {
+			if isInventoryValuationPurchaseItem(&item) {
+				cards = append(cards, models.Inventory{ProductID: *item.ProductID, Quantity: item.Quantity})
+			}
+		}
+	}
+	for _, card := range cards {
+		var product models.Product
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, card.ProductID).Error; err != nil {
+			return err
+		}
+		stock := product.Stock - card.Quantity
+		if stock < 0 {
+			return fmt.Errorf("stok %s tidak cukup untuk membatalkan %s", product.Code, purchase.Code)
+		}
+		values := map[string]interface{}{"stock": stock}
+		if card.ID != 0 && stock > 0 {
+			remaining := float64(product.Stock)*product.CostPrice - card.TotalCost
+			if remaining < -0.005 {
+				return fmt.Errorf("nilai persediaan %s tidak cukup untuk membatalkan %s", product.Code, purchase.Code)
+			}
+			cost := math.Max(0, remaining) / float64(stock)
+			values["purchase_price"], values["cost_price"] = cost, cost
+		}
+		if err := tx.Model(&product).Updates(values).Error; err != nil {
+			return err
+		}
+		if card.ID != 0 {
+			if err := tx.Delete(&card).Error; err != nil {
+				return err
+			}
+		}
+		affected[product.ID] = struct{}{}
+	}
+	return nil
+}
+
 // OnPurchaseRejected reverses all accounting effects when a purchase is rejected.
 // This handles cleanup for purchases that were previously approved (journal, stock, cash/bank, project cost).
 func (s *PurchaseService) OnPurchaseRejected(purchaseID uint) error {
@@ -3371,50 +3424,15 @@ func (s *PurchaseService) OnPurchaseRejected(purchaseID uint) error {
 		return err
 	}
 
-	// 1. Reset payment tracking amounts
-	fmt.Printf("?? Resetting payment tracking for rejected purchase %d\n", purchaseID)
-	oldOutstanding := purchase.OutstandingAmount
-	oldPaid := purchase.PaidAmount
-	purchase.OutstandingAmount = 0
-	purchase.PaidAmount = 0
-	_, err = s.purchaseRepo.Update(purchase)
-	if err != nil {
-		fmt.Printf("?? Warning: Failed to reset payment tracking: %v\n", err)
-	} else {
-		fmt.Printf("? Payment tracking reset: Outstanding %.2f?0, Paid %.2f?0\n", oldOutstanding, oldPaid)
-	}
-
-	// 2. Delete SSOT journal entries with COA balance reversal
-	fmt.Printf("?? Removing SSOT journal entries for rejected purchase %d\n", purchaseID)
-	if s.journalServiceSSOT != nil {
-		// Use the SSOT journal service which properly reverses COA balances
-		if err := s.journalServiceSSOT.DeletePurchaseJournal(purchaseID, nil); err != nil {
-			fmt.Printf("?? Warning: Failed to delete SSOT journal via service for purchase %d: %v\n", purchaseID, err)
-		} else {
-			fmt.Printf("? SSOT journal entries deleted with COA reversal for purchase %d\n", purchaseID)
+	if s.db.Migrator().HasTable(&models.PurchaseReturn{}) {
+		var count int64
+		if err := s.db.Model(&models.PurchaseReturn{}).Where("purchase_id=?", purchaseID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return errors.New("pembelian dengan retur tidak dapat dibatalkan")
 		}
 	}
-
-	// Fallback: Also soft-delete any remaining SSOT entries that might have been missed
-	if err := s.db.Session(&gorm.Session{AllowGlobalUpdate: true}).
-		Model(&models.SSOTJournalEntry{}).
-		Where("source_type = 'PURCHASE' AND source_id = ? AND deleted_at IS NULL", purchaseID).
-		Update("deleted_at", time.Now()).Error; err != nil {
-		fmt.Printf("?? Warning: Failed to soft-delete remaining SSOT journal entries: %v\n", err)
-	}
-
-	// Also soft-delete any remaining unified_journal_lines
-	if err := s.db.Exec(`
-		UPDATE unified_journal_lines 
-		SET deleted_at = CURRENT_TIMESTAMP
-		WHERE deleted_at IS NULL AND journal_id IN (
-			SELECT id FROM unified_journal_ledger 
-			WHERE source_type = 'PURCHASE' AND source_id = ?
-		)
-	`, purchaseID).Error; err != nil {
-		fmt.Printf("?? Warning: Failed to soft-delete remaining SSOT journal lines: %v\n", err)
-	}
-
 	// 3. Remove any asset register records auto-created from this purchase
 	fmt.Printf("??? Cleaning auto-created assets for rejected purchase %s\n", purchase.Code)
 	if err := s.cleanupAutoCreatedAssetsFromPurchase(purchase); err != nil {
@@ -3428,43 +3446,32 @@ func (s *PurchaseService) OnPurchaseRejected(purchaseID uint) error {
 		return backorderErr
 	}
 
-	// 5. Reverse product stock (subtract the quantities that were added on approval)
-	fmt.Printf("?? Reversing product stock for rejected purchase %s\n", purchase.Code)
-	affectedProductIDs := make(map[uint]struct{})
-	for productID := range backorderAffectedProductIDs {
-		affectedProductIDs[productID] = struct{}{}
-	}
-	for _, item := range purchase.PurchaseItems {
-		// Skip ASSET items - they don't have inventory/stock
-		if item.IsFixedAsset || item.ItemType == models.PurchaseItemTypeAsset {
-			fmt.Printf("?? Skipping stock reversal for ASSET item '%s' (PurchaseItem:%d)\n", item.Description, item.ID)
-			continue
+	// Remove the journal and inventory movements together, including on retry.
+	affectedProductIDs := backorderAffectedProductIDs
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		var locked models.Purchase
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, purchaseID).Error; err != nil {
+			return err
 		}
-		// Skip items without ProductID
-		if item.ProductID == nil || *item.ProductID == 0 {
-			continue
+		var posted int64
+		if err := tx.Model(&models.SSOTJournalEntry{}).Where("source_type = ? AND source_id = ? AND status = ?", models.SSOTSourceTypePurchase, purchaseID, models.SSOTStatusPosted).Count(&posted).Error; err != nil {
+			return err
 		}
-
-		product, err := s.productRepo.FindByID(*item.ProductID)
-		if err != nil {
-			fmt.Printf("?? Warning: Product %d not found for stock reversal: %v\n", *item.ProductID, err)
-			continue
+		if len(purchase.PurchaseItems) > 0 {
+			if err := reversePurchaseStock(tx, purchase, posted > 0, affectedProductIDs); err != nil {
+				return err
+			}
 		}
-
-		oldStock := product.Stock
-		product.Stock -= item.Quantity
-		if product.Stock < 0 {
-			fmt.Printf("?? Warning: Stock for product %d would go negative (%d), setting to 0\n", product.ID, product.Stock)
-			product.Stock = 0
+		journal := s.journalServiceSSOT
+		if journal == nil {
+			journal = NewPurchaseJournalServiceSSOT(tx, nil, nil)
 		}
-
-		err = s.productRepo.Update(context.Background(), product)
-		if err != nil {
-			fmt.Printf("?? Warning: Failed to reverse stock for product %d: %v\n", product.ID, err)
-		} else {
-			affectedProductIDs[product.ID] = struct{}{}
-			fmt.Printf("? Product %d stock reversed: %d ? %d\n", product.ID, oldStock, product.Stock)
+		if err := journal.DeletePurchaseJournal(purchaseID, tx); err != nil {
+			return err
 		}
+		return tx.Model(&locked).Updates(map[string]interface{}{"outstanding_amount": 0, "paid_amount": 0}).Error
+	}); err != nil {
+		return fmt.Errorf("failed to reverse purchase %s: %w", purchase.Code, err)
 	}
 
 	// 6. Reverse cash/bank balance for immediate payment purchases
@@ -4039,7 +4046,11 @@ func (s *PurchaseService) CreateIntegratedPayment(
 
 	// Create payment record directly in Payment Management
 	// Generate payment code
-	paymentCode := fmt.Sprintf("PAY/%04d/%02d/%04d", date.Year(), date.Month(), time.Now().Unix()%9999)
+	paymentCode, err := nextDocumentCode(tx, "payments", "code", "PAY/"+date.In(documentZone).Format("2006/01")+"/")
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
 
 	// Create payment record
 	payment := &models.Payment{
@@ -4607,81 +4618,56 @@ func calculatePurchaseNativeOutflow(cashBank *models.CashBank, bookAmountIDR flo
 	return nativeAmount, carryRate, nil
 }
 
-// updateProductStockOnApproval updates product stock when purchase is approved
-func (s *PurchaseService) updateProductStockOnApproval(purchase *models.Purchase) (map[uint]struct{}, error) {
-	fmt.Printf("?? Starting stock update for purchase %s with %d items\n", purchase.Code, len(purchase.PurchaseItems))
-	affectedProductIDs := make(map[uint]struct{})
-
-	for _, item := range purchase.PurchaseItems {
-		// Skip ASSET items - they don't have inventory/stock
-		if item.IsFixedAsset || item.ItemType == models.PurchaseItemTypeAsset {
-			fmt.Printf("?? Skipping stock update for ASSET item '%s' (PurchaseItem:%d)\n", item.Description, item.ID)
-			continue
-		}
-
-		// Skip items without ProductID (safety check)
-		if item.ProductID == nil || *item.ProductID == 0 {
-			fmt.Printf("?? Skipping stock update for item without ProductID (PurchaseItem:%d)\n", item.ID)
-			continue
-		}
-
-		// Get current product data
-		product, err := s.productRepo.FindByID(*item.ProductID)
-		if err != nil {
-			fmt.Printf("? Error finding product %d: %v\n", *item.ProductID, err)
-			continue // Skip this item but continue with others
-		}
-
-		if product.IsAssembly {
-			fmt.Printf("?? Skipping stock update for assembly product %d (%s)\n", product.ID, product.Name)
-			continue
-		}
-
-		if product.IsService {
-			fmt.Printf("?? Skipping stock update for service product %d (%s)\n", product.ID, product.Name)
-			continue
-		}
-
-		fmt.Printf("?? Product %d (%s): Current stock = %d, Adding quantity = %d\n",
-			product.ID, product.Name, product.Stock, item.Quantity)
-
-		purchaseUnitCost := purchaseItemLandedUnitCost(purchase, &item)
-
-		// Update stock quantity (add purchased quantity)
-		oldStock := product.Stock
-		product.Stock += item.Quantity
-
-		// Update cost price using weighted average if we have existing stock
-		if oldStock > 0 {
-			// Weighted average: (old_stock * old_price + new_qty * new_price) / total_qty
-			totalValue := (float64(oldStock) * product.PurchasePrice) + (float64(item.Quantity) * purchaseUnitCost)
-			totalQuantity := oldStock + item.Quantity
-			product.PurchasePrice = totalValue / float64(totalQuantity)
-			fmt.Printf("?? Updated weighted average price: %.2f (was %.2f)\n",
-				product.PurchasePrice, (float64(oldStock)*product.PurchasePrice)/float64(oldStock))
-		} else {
-			// If no existing stock, use new price
-			product.PurchasePrice = purchaseUnitCost
-			fmt.Printf("?? Set new purchase price: %.2f\n", product.PurchasePrice)
-		}
-
-		// Keep cost_price aligned with the latest weighted purchase basis so sales
-		// can use it as estimated HPP for backorders.
-		product.CostPrice = product.PurchasePrice
-
-		// Save updated product
-		err = s.productRepo.Update(context.Background(), product)
-		if err != nil {
-			fmt.Printf("? Failed to update product %d stock: %v\n", product.ID, err)
-			return affectedProductIDs, fmt.Errorf("failed to update stock for product %d: %v", product.ID, err)
-		}
-		affectedProductIDs[product.ID] = struct{}{}
-
-		fmt.Printf("? Product %d stock updated: %d ? %d\n", product.ID, oldStock, product.Stock)
+// The caller holds the purchase lock. Approval adds stock once, even if
+// several rows use the same SKU. A later goods receipt only confirms delivery.
+func updateProductStockOnApproval(tx *gorm.DB, purchase *models.Purchase, affected map[uint]struct{}) error {
+	var count int64
+	if err := tx.Model(&models.Inventory{}).Where("reference_type = ? AND reference_id = ?", "PURCHASE", purchase.ID).Count(&count).Error; err != nil {
+		return err
 	}
-
-	fmt.Printf("?? Stock update completed for purchase %s\n", purchase.Code)
-	return affectedProductIDs, nil
+	if count > 0 {
+		return nil
+	}
+	for _, item := range purchase.PurchaseItems {
+		if !isInventoryValuationPurchaseItem(&item) {
+			continue
+		}
+		var product models.Product
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, *item.ProductID).Error; err != nil {
+			return fmt.Errorf("purchase product %d: %w", *item.ProductID, err)
+		}
+		if product.IsAssembly || product.IsService {
+			continue
+		}
+		if item.Quantity <= 0 {
+			return fmt.Errorf("invalid purchase quantity for %s", product.Code)
+		}
+		unit := purchaseItemLandedUnitCost(purchase, &item)
+		total := unit * float64(item.Quantity)
+		stock := product.Stock + item.Quantity
+		cost := unit
+		if product.Stock > 0 {
+			base := product.CostPrice
+			if base == 0 {
+				base = product.PurchasePrice
+			}
+			cost = (float64(product.Stock)*base + total) / float64(stock)
+		}
+		if err := tx.Model(&product).Updates(map[string]interface{}{
+			"stock": stock, "purchase_price": cost, "cost_price": cost,
+		}).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&models.Inventory{
+			ProductID: product.ID, ReferenceType: "PURCHASE", ReferenceID: purchase.ID,
+			Type: models.InventoryTypeIn, Quantity: item.Quantity, RemainingQty: item.Quantity,
+			UnitCost: unit, TotalCost: total, Notes: purchase.Code, TransactionDate: purchase.Date,
+		}).Error; err != nil {
+			return err
+		}
+		affected[product.ID] = struct{}{}
+	}
+	return nil
 }
 
 // createPaymentTrackingForCreditPurchase creates clean accounts payable tracking for approved credit purchases

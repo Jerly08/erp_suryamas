@@ -562,7 +562,11 @@ func (s *SSOTBalanceSheetService) generateBalanceSheetFromBalances(balances []SS
 			rawPPNKeluaran += balance.NetBalance
 		} else if isPurchaseInputVATAccount(balance.AccountID, code, balance.AccountName, purchaseInputVATAccountID) {
 			// PPN Masukan may be configured as ASSET or legacy contra-liability; use its signed net balance as-is.
-			rawPPNMasukan += balance.NetBalance
+			if strings.EqualFold(balance.AccountType, "LIABILITY") {
+				rawPPNMasukan -= balance.NetBalance
+			} else {
+				rawPPNMasukan += balance.NetBalance
+			}
 		}
 	}
 
@@ -571,9 +575,7 @@ func (s *SSOTBalanceSheetService) generateBalanceSheetFromBalances(balances []SS
 	// - ASSET: positive debit balance
 	// - legacy contra-liability: negative debit balance
 	ppnMasukanForNetting := rawPPNMasukan
-	if rawPPNMasukan < 0 {
-		ppnMasukanForNetting = -rawPPNMasukan
-	}
+
 	netPPNValue := rawPPNKeluaran - ppnMasukanForNetting
 
 	log.Printf("PPN Netting - Keluaran: %.2f, Masukan: %.2f, Net: %.2f",

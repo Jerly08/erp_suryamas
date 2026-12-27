@@ -1,3 +1,4 @@
+import { useTranslation } from '@/hooks/useTranslation';
 import React, { useState, useEffect } from 'react';
 import {
     Modal,
@@ -41,6 +42,7 @@ interface UseComponentTemplateModalProps {
 }
 
 const UseComponentTemplateModal: React.FC<UseComponentTemplateModalProps> = ({ isOpen, onClose, onLoad }) => {
+    const { t } = useTranslation();
     const [templates, setTemplates] = useState<ComponentTemplate[]>([]);
     const [loading, setLoading] = useState(false);
     const [selectedId, setSelectedId] = useState<string>('');
@@ -112,7 +114,7 @@ const UseComponentTemplateModal: React.FC<UseComponentTemplateModalProps> = ({ i
         <Modal isOpen={isOpen} onClose={onClose} size="3xl" scrollBehavior="inside">
             <ModalOverlay />
             <ModalContent maxH="85vh" bg={modalBg} border="1px solid" borderColor={borderColor}>
-                <ModalHeader borderBottomWidth="1px" borderColor={borderColor} color={textColor}>Pilih Component Template</ModalHeader>
+                <ModalHeader borderBottomWidth="1px" borderColor={borderColor} color={textColor}>{t('bom.selectTemplate')}</ModalHeader>
                 <ModalCloseButton />
                 <ModalBody pb={4}>
                     {loading ? (
@@ -120,7 +122,7 @@ const UseComponentTemplateModal: React.FC<UseComponentTemplateModalProps> = ({ i
                     ) : templates.length === 0 ? (
                         <Box textAlign="center" py={10}>
                             <Text color={mutedTextColor}>
-                                Belum ada template tersimpan. Buat BOM terlebih dahulu dan centang &quot;Save components as template&quot;.
+                                {t('bom.helpTemplate')}
                             </Text>
                         </Box>
                     ) : (
@@ -147,7 +149,7 @@ const UseComponentTemplateModal: React.FC<UseComponentTemplateModalProps> = ({ i
                                                         <Text fontSize="xs" color={mutedTextColor}>{tpl.description}</Text>
                                                     )}
                                                 </Box>
-                                                <Badge colorScheme="purple" fontSize="xs">{tpl.items?.length || 0} items</Badge>
+                                                <Badge colorScheme="purple" fontSize="xs">{tpl.items?.length || 0} {t('bom.components')}</Badge>
                                             </Flex>
                                         </Box>
                                     ))}
@@ -159,7 +161,7 @@ const UseComponentTemplateModal: React.FC<UseComponentTemplateModalProps> = ({ i
                                 <>
                                     <Divider />
                                     <Box>
-                                        <Text fontWeight="semibold" mb={2} color={textColor}>Preview komponen:</Text>
+                                        <Text fontWeight="semibold" mb={2} color={textColor}>{t('bom.preview')}</Text>
                                         {loadingPreview ? (
                                             <Flex justify="center" py={4}><Spinner size="sm" /></Flex>
                                         ) : previewTemplate ? (
@@ -167,10 +169,10 @@ const UseComponentTemplateModal: React.FC<UseComponentTemplateModalProps> = ({ i
                                                 <Table size="sm" variant="simple">
                                                     <Thead bg={tableHeadBg} position="sticky" top={0} zIndex={1}>
                                                         <Tr>
-                                                            <Th>Material</Th>
-                                                            <Th>Category</Th>
-                                                            <Th isNumeric>Req Qty</Th>
-                                                            <Th>Unit</Th>
+                                                            <Th>{t('bom.material')}</Th>
+                                                            <Th>{t('bom.category')}</Th>
+                                                            <Th isNumeric>{t('bom.required')}</Th>
+                                                            <Th>{t('bom.unit')}</Th>
                                                         </Tr>
                                                     </Thead>
                                                     <Tbody>
@@ -180,7 +182,7 @@ const UseComponentTemplateModal: React.FC<UseComponentTemplateModalProps> = ({ i
                                                                     <Text fontSize="sm" color={textColor}>
                                                                         {item.component_product
                                                                             ? `${item.component_product.code ? item.component_product.code + ' - ' : ''}${item.component_product.name}`
-                                                                            : `Product ID: ${item.component_product_id}`}
+                                                                            : `${t('bom.productId')} ${item.component_product_id}`}
                                                                     </Text>
                                                                 </Td>
                                                                 <Td>
@@ -201,13 +203,13 @@ const UseComponentTemplateModal: React.FC<UseComponentTemplateModalProps> = ({ i
                     )}
                 </ModalBody>
                 <ModalFooter borderTopWidth="1px" borderColor={borderColor} bg={footerBg}>
-                    <Button variant="ghost" mr={3} onClick={onClose}>Batal</Button>
+                    <Button variant="ghost" mr={3} onClick={onClose}>{t('bom.cancel')}</Button>
                     <Button
                         colorScheme="blue"
                         onClick={handleLoad}
                         isDisabled={!selectedId || !previewTemplate}
                     >
-                        Load Template ({previewTemplate?.items?.length || 0} items)
+                        {t('bom.load')} ({previewTemplate?.items?.length || 0} {t('bom.components')})
                     </Button>
                 </ModalFooter>
             </ModalContent>

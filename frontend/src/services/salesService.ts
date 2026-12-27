@@ -183,6 +183,9 @@ export interface SalePayment {
   sale_id: number;
   payment_number: string;
   payment_date?: string;
+  payment_method?: string;
+  receipt_code?: string;
+  receipt_reference?: string;
   date: string;
   amount: number;
   native_amount?: number;
@@ -1055,6 +1058,13 @@ class SalesService {
       minimumFractionDigits: hasFraction ? 2 : 0,
       maximumFractionDigits: 2,
     }).format(amount);
+  }
+
+  paymentReference(payment: SalePayment): string {
+    const external = payment.receipt_reference ||
+      (payment.reference?.startsWith("Payment ID: ") ? "" : payment.reference);
+    return [payment.receipt_code || payment.payment_number, external]
+      .filter(Boolean).join(" · ") || `#${payment.id}`;
   }
 
   formatDate(date: string): string {

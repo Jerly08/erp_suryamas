@@ -97,6 +97,7 @@ func TestListPaymentTransactionsCombinesInvoiceReceiptsAndOutgoingPayments(t *te
 
 	legacyReceipt := models.Payment{
 		Code:        "RCV-LEGACY-0001",
+		Reference:   "TRF-001",
 		ContactID:   customer.ID,
 		UserID:      user.ID,
 		Date:        baseDate.AddDate(0, 0, 1),
@@ -120,6 +121,18 @@ func TestListPaymentTransactionsCombinesInvoiceReceiptsAndOutgoingPayments(t *te
 	linkedReceipt.PaymentDate = legacyReceipt.Date
 	linkedReceipt.Reference = fmt.Sprintf("Payment ID: %d", legacyReceipt.ID)
 	require.NoError(t, db.Create(&linkedReceipt).Error)
+	svc := &SalesServiceV2{db: db}
+	history, err := svc.GetSalePayments(sale.ID)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	require.Equal(t, legacyReceipt.Code, history[0].ReceiptCode)
+	require.Equal(t, "TRF-001", history[0].ReceiptReference)
+	require.Equal(t, linkedReceipt.Reference, history[0].Reference)
+	require.Empty(t, history[1].ReceiptCode)
+	require.Equal(t, saleReceipt.Reference, history[1].Reference)
+	other := []models.SalePayment{linkedReceipt}
+	require.NoError(t, svc.attachReceiptDetails(sale.ID+1, other))
+	require.Empty(t, other[0].ReceiptCode)
 
 	nonInvoicePayment := models.Payment{
 		Code:        "PAY-EXPENSE-0001",

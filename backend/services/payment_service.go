@@ -17,7 +17,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/xuri/excelize/v2"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"gorm.io/gorm/clause"
 )
 
 type PaymentService struct {
@@ -198,7 +198,11 @@ func (s *PaymentService) CreateReceivablePaymentFixed(request PaymentCreateReque
 	if settings != nil && settings.PaymentReceivablePrefix != "" {
 		prefix = settings.PaymentReceivablePrefix
 	}
-	code := s.generatePaymentCode(prefix)
+	code, err := nextDocumentCode(tx, "payments", "code", prefix+"/"+request.Date.In(documentZone).Format("2006/01")+"/")
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
 	log.Printf("✅ Payment code generated: %s (%.2fms)", code, float64(time.Since(stepStart).Nanoseconds())/1000000)
 
 	// Step 3: Create payment record
@@ -606,7 +610,11 @@ func (s *PaymentService) CreatePayablePayment(request PaymentCreateRequest, user
 	if settings != nil && settings.PaymentPayablePrefix != "" {
 		prefix = settings.PaymentPayablePrefix
 	}
-	code := s.generatePaymentCode(prefix)
+	code, err := nextDocumentCode(tx, "payments", "code", prefix+"/"+request.Date.In(documentZone).Format("2006/01")+"/")
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
 	log.Printf("Payment code generated: %s (%.2fms)", code, float64(time.Since(codeGenStart).Nanoseconds())/1000000)
 
 	// Create payment record
@@ -654,7 +662,7 @@ func (s *PaymentService) CreatePayablePayment(request PaymentCreateRequest, user
 		}
 
 		var purchase models.Purchase
-		if err := tx.First(&purchase, allocation.BillID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&purchase, allocation.BillID).Error; err != nil {
 			tx.Rollback()
 			return nil, fmt.Errorf("bill %d not found", allocation.BillID)
 		}
@@ -671,8 +679,8 @@ func (s *PaymentService) CreatePayablePayment(request PaymentCreateRequest, user
 
 		// Calculate outstanding using OutstandingAmount field (proper tracking)
 		if allocatedAmount > purchase.OutstandingAmount {
-			allocatedAmount = purchase.OutstandingAmount
-			log.Printf("⚠️ Adjusting allocated amount to outstanding: %.2f -> %.2f", allocation.Amount, allocatedAmount)
+			tx.Rollback()
+			return nil, errors.New("payment exceeds remaining payable")
 		}
 		if err := validatePurchasePaymentTermAllocation(
 			tx,
@@ -1542,156 +1550,6 @@ func (s *PaymentService) createReversalJournal(tx *gorm.DB, payment *models.Paym
 }
 
 // Helper functions
-func (s *PaymentService) generatePaymentCode(prefix string) string {
-	year := time.Now().Year()
-	month := time.Now().Month()
-	return s.generatePaymentCodeAtomic(prefix, year, int(month))
-}
-
-// generatePaymentCodeAtomic generates payment code using atomic database operations
-func (s *PaymentService) generatePaymentCodeAtomic(prefix string, year, month int) string {
-	// Use atomic UPSERT operation to get next sequence number
-	sequenceNum, err := s.getNextSequenceNumber(prefix, year, month)
-	if err != nil {
-		// Try to fix the issue by ensuring table exists and retry once
-		log.Printf("First attempt failed, trying to ensure sequence table exists: %v", err)
-		if tableErr := s.ensureSequenceTableExists(); tableErr != nil {
-			log.Printf("Failed to ensure sequence table exists: %v", tableErr)
-		} else {
-			// Retry once after ensuring table exists
-			sequenceNum, err = s.getNextSequenceNumber(prefix, year, month)
-			if err == nil {
-				return fmt.Sprintf("%s/%04d/%02d/%04d", prefix, year, month, sequenceNum)
-			}
-		}
-
-		// Last resort: Use a simple counter-based approach
-		log.Printf("All sequence generation attempts failed, using simple counter fallback: %v", err)
-		fallbackNum := s.getSimpleFallbackNumber(prefix, year, month)
-		return fmt.Sprintf("%s/%04d/%02d/%04d", prefix, year, month, fallbackNum)
-	}
-
-	return fmt.Sprintf("%s/%04d/%02d/%04d", prefix, year, month, sequenceNum)
-}
-
-// getNextSequenceNumber atomically gets the next sequence number for payment codes
-func (s *PaymentService) getNextSequenceNumber(prefix string, year, month int) (int, error) {
-	// Ensure payment_code_sequences table exists
-	if err := s.ensureSequenceTableExists(); err != nil {
-		log.Printf("Warning: Failed to ensure sequence table exists: %v", err)
-		// Don't return error, try to continue with existing logic
-	}
-
-	// Try using database sequence table with atomic operations
-	var sequenceRecord models.PaymentCodeSequence
-
-	// Use a transaction with retry logic
-	for attempt := 0; attempt < 3; attempt++ {
-		tx := s.db.Begin()
-		if tx.Error != nil {
-			log.Printf("Failed to begin transaction (attempt %d): %v", attempt+1, tx.Error)
-			continue
-		}
-
-		// Try to find existing record with row lock
-		// Suppress "record not found" log by using silent logger session
-		err := tx.Session(&gorm.Session{Logger: tx.Logger.LogMode(logger.Silent)}).
-			Omit("created_at", "updated_at").
-			Set("gorm:query_option", "FOR UPDATE").
-			Where("prefix = ? AND year = ? AND month = ?", prefix, year, month).
-			First(&sequenceRecord).Error
-
-		if err != nil {
-			if err == gorm.ErrRecordNotFound {
-				// Create new sequence record (this is normal for first payment of the month)
-				log.Printf("ℹ️  Creating new payment sequence for %s/%d/%02d", prefix, year, month)
-				sequenceRecord = models.PaymentCodeSequence{
-					Prefix:         prefix,
-					Year:           year,
-					Month:          month,
-					SequenceNumber: 1,
-				}
-
-				if err := tx.Create(&sequenceRecord).Error; err != nil {
-					tx.Rollback()
-					log.Printf("Failed to create sequence record (attempt %d): %v", attempt+1, err)
-					continue
-				}
-
-				if err := tx.Commit().Error; err != nil {
-					log.Printf("Failed to commit create sequence (attempt %d): %v", attempt+1, err)
-					continue
-				}
-
-				return 1, nil
-			} else {
-				tx.Rollback()
-				log.Printf("Failed to query sequence record (attempt %d): %v", attempt+1, err)
-				continue
-			}
-		}
-
-		// Increment sequence number
-		nextNum := sequenceRecord.SequenceNumber + 1
-		sequenceRecord.SequenceNumber = nextNum
-
-		if err := tx.Save(&sequenceRecord).Error; err != nil {
-			tx.Rollback()
-			log.Printf("Failed to save sequence record (attempt %d): %v", attempt+1, err)
-			continue
-		}
-
-		if err := tx.Commit().Error; err != nil {
-			log.Printf("Failed to commit sequence update (attempt %d): %v", attempt+1, err)
-			continue
-		}
-
-		return nextNum, nil
-	}
-
-	// If all attempts failed, return error instead of falling back to timestamp
-	return 0, fmt.Errorf("failed to generate sequence number after 3 attempts")
-}
-
-// ensureSequenceTableExists ensures the payment_code_sequences table exists
-func (s *PaymentService) ensureSequenceTableExists() error {
-	// Try to create the table structure if it doesn't exist
-	if err := s.db.AutoMigrate(&models.PaymentCodeSequence{}); err != nil {
-		return fmt.Errorf("failed to migrate PaymentCodeSequence table: %v", err)
-	}
-
-	// Ensure unique index exists
-	if err := s.db.Exec(`
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_sequence_unique 
-		ON payment_code_sequences (prefix, year, month)
-	`).Error; err != nil {
-		// Log warning but don't fail - index might already exist
-		log.Printf("Warning: Could not create unique index: %v", err)
-	}
-
-	return nil
-}
-
-// getSimpleFallbackNumber generates a fallback sequence number using simple counting
-func (s *PaymentService) getSimpleFallbackNumber(prefix string, year, month int) int {
-	// Count existing payments with this prefix/year/month pattern
-	pattern := fmt.Sprintf("%s/%04d/%02d/%%", prefix, year, month)
-	var count int64
-
-	err := s.db.Model(&models.Payment{}).
-		Where("code LIKE ? AND deleted_at IS NULL", pattern).
-		Count(&count).Error
-
-	if err != nil {
-		log.Printf("Warning: Failed to count existing payments for fallback: %v", err)
-		// Return current timestamp-based number as last resort
-		return int(time.Now().UnixNano() % 9999)
-	}
-
-	// Return count + 1 as the next number
-	return int(count) + 1
-}
-
 // checkPaymentCodeExists checks if a payment code already exists
 func (s *PaymentService) checkPaymentCodeExists(code string) bool {
 	var count int64

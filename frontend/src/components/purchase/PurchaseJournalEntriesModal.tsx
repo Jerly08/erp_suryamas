@@ -1,3 +1,4 @@
+import { useTranslation } from '@/hooks/useTranslation';
 import React, { useEffect, useState } from 'react';
 import {
   Modal,
@@ -72,6 +73,7 @@ interface JournalEntryItemProps {
 }
 
 const JournalEntryItem: React.FC<JournalEntryItemProps> = ({ entry, onViewDetails }) => {
+  const { language } = useTranslation();
   const { isOpen, onToggle } = useDisclosure();
   const [details, setDetails] = useState<JournalEntryWithDetails | null>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
@@ -133,7 +135,7 @@ const JournalEntryItem: React.FC<JournalEntryItemProps> = ({ entry, onViewDetail
                 {entry.status || 'UNKNOWN'}
               </Badge>
             </HStack>
-            <Text fontSize="sm" color="gray.600">
+            <Text fontSize="sm" color="var(--text-secondary)">
               {entry.description}
             </Text>
           </VStack>
@@ -144,7 +146,7 @@ const JournalEntryItem: React.FC<JournalEntryItemProps> = ({ entry, onViewDetail
                 {formatCurrency(entry.total_debit)}
               </Text>
               <IconButton
-                aria-label="Toggle details"
+                aria-label={language === "id" ? "Rincian jurnal" : "Toggle details"}
                 icon={isOpen ? <FiChevronDown /> : <FiChevronRight />}
                 size="sm"
                 variant="ghost"
@@ -163,17 +165,17 @@ const JournalEntryItem: React.FC<JournalEntryItemProps> = ({ entry, onViewDetail
             {loadingDetails ? (
               <Flex justify="center" py={4}>
                 <Spinner size="sm" />
-                <Text ml={2} fontSize="sm" color="gray.600">Loading details...</Text>
+                <Text ml={2} fontSize="sm" color="var(--text-secondary)">{language === "id" ? "Memuat rincian..." : "Loading details..."}</Text>
               </Flex>
             ) : details?.lines ? (
               <TableContainer>
                 <Table size="sm">
                   <Thead>
                     <Tr>
-                      <Th fontSize="xs">Account</Th>
-                      <Th fontSize="xs">Description</Th>
+                      <Th fontSize="xs">{language === "id" ? "Akun" : "Account"}</Th>
+                      <Th fontSize="xs">{language === "id" ? "Keterangan" : "Description"}</Th>
                       <Th fontSize="xs" textAlign="right">Debit</Th>
-                      <Th fontSize="xs" textAlign="right">Credit</Th>
+                      <Th fontSize="xs" textAlign="right">{language === "id" ? "Kredit" : "Credit"}</Th>
                     </Tr>
                   </Thead>
                   <Tbody>
@@ -184,7 +186,7 @@ const JournalEntryItem: React.FC<JournalEntryItemProps> = ({ entry, onViewDetail
                             <Text fontWeight="medium">
                               {line.account?.code || `ACC-${line.account_id}`}
                             </Text>
-                            <Text fontSize="xs" color="gray.600">
+                            <Text fontSize="xs" color="var(--text-secondary)">
                               {line.account?.name || 'Unknown Account'}
                             </Text>
                           </VStack>
@@ -204,8 +206,8 @@ const JournalEntryItem: React.FC<JournalEntryItemProps> = ({ entry, onViewDetail
                 </Table>
               </TableContainer>
             ) : (
-              <Text fontSize="sm" color="gray.600" textAlign="center" py={4}>
-                No detailed information available
+              <Text fontSize="sm" color="var(--text-secondary)" textAlign="center" py={4}>
+                {language === "id" ? "Rincian belum tersedia" : "No detailed information available"}
               </Text>
             )}
             
@@ -213,12 +215,12 @@ const JournalEntryItem: React.FC<JournalEntryItemProps> = ({ entry, onViewDetail
             {details && (
               <SimpleGrid columns={2} spacing={4} mt={4} pt={3} borderTop="1px solid" borderColor="gray.100">
                 <Stat size="sm">
-                  <StatLabel fontSize="xs">Source Type</StatLabel>
+                  <StatLabel fontSize="xs">{language === "id" ? "Sumber" : "Source Type"}</StatLabel>
                   <StatNumber fontSize="sm">{entry.source_type || 'Unknown'}</StatNumber>
                 </Stat>
                 <Stat size="sm">
-                  <StatLabel fontSize="xs">Auto Generated</StatLabel>
-                  <StatNumber fontSize="sm">{entry.is_auto_generated ? 'Yes' : 'No'}</StatNumber>
+                  <StatLabel fontSize="xs">{language === "id" ? "Otomatis" : "Auto Generated"}</StatLabel>
+                  <StatNumber fontSize="sm">{entry.is_auto_generated ? (language === "id" ? "Ya" : "Yes") : (language === "id" ? "Tidak" : "No")}</StatNumber>
                 </Stat>
               </SimpleGrid>
             )}
@@ -234,6 +236,7 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
   onClose,
   purchase,
 }) => {
+  const { language } = useTranslation();
   const purchaseId = purchase?.id || 0;
   const purchaseCode = purchase?.code || 'Unknown';
   const purchaseAmount = purchase?.total_amount || 0;
@@ -329,13 +332,13 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
           <VStack align="start" spacing={2}>
             <HStack>
               <Icon as={FiFileText} color="blue.500" />
-              <Text>Journal Entries</Text>
+              <Text>{language === "id" ? "Jurnal pembelian" : "Journal Entries"}</Text>
               <Badge colorScheme="blue" variant="subtle">
                 {purchaseCode}
               </Badge>
             </HStack>
-            <Text fontSize="sm" color="gray.600" fontWeight="normal">
-              Accounting journal entries for purchase order
+            <Text fontSize="sm" color="var(--text-secondary)" fontWeight="normal">
+              {language === "id" ? "Rincian pembelian dan pembayaran terkait" : "Accounting journal entries for purchase order"}
             </Text>
           </VStack>
         </ModalHeader>
@@ -350,7 +353,7 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
                   <StatLabel>
                     <HStack>
                       <Icon as={FiHash} />
-                      <Text>Total Entries</Text>
+                      <Text>{language === "id" ? "Jumlah jurnal" : "Total Entries"}</Text>
                     </HStack>
                   </StatLabel>
                   <StatNumber color="blue.600">
@@ -366,7 +369,7 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
                   <StatLabel>
                     <HStack>
                       <Icon as={FiDollarSign} />
-                      <Text>Purchase Amount</Text>
+                      <Text>{language === "id" ? "Nilai pembelian" : "Purchase Amount"}</Text>
                     </HStack>
                   </StatLabel>
                   <StatNumber color="green.600">
@@ -382,12 +385,12 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
                   <StatLabel>
                     <HStack>
                       <Icon as={FiTrendingUp} />
-                      <Text>Journal Total</Text>
+                      <Text>{language === "id" ? "Total debit jurnal" : "Journal Total"}</Text>
                     </HStack>
                   </StatLabel>
                   <StatNumber color="purple.600">
                     {journalData?.journal_entries 
-                      ? formatCurrency(journalData.journal_entries.reduce((sum, entry) => sum + entry.total_debit, 0))
+                      ? formatCurrency(journalData.journal_entries.reduce((sum, entry) => sum + Number(entry.total_debit), 0))
                       : formatCurrency(0)
                     }
                   </StatNumber>
@@ -398,7 +401,7 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
 
           <Flex justify="space-between" align="center" mb={4}>
             <Text fontWeight="semibold" fontSize="lg">
-              Journal Entries
+              {language === "id" ? "Jurnal pembelian" : "Journal Entries"}
             </Text>
             <HStack>
               {journalData?.count === 0 && !loading ? (
@@ -410,7 +413,7 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
                   onClick={handleBackfill}
                   isLoading={backfilling}
                 >
-                  Backfill Journal
+                  {language === "id" ? "Buat jurnal yang belum tercatat" : "Backfill Journal"}
                 </Button>
               ) : null}
               <Button
@@ -420,7 +423,7 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
                 onClick={handleRefresh}
                 isLoading={loading}
               >
-                Refresh
+                {language === "id" ? "Muat ulang" : "Refresh"}
               </Button>
             </HStack>
           </Flex>
@@ -429,14 +432,14 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
             <Flex justify="center" align="center" py={12}>
               <VStack>
                 <Spinner size="lg" color="blue.500" />
-                <Text color="gray.600">Loading journal entries...</Text>
+                <Text color="var(--text-secondary)">{language === "id" ? "Memuat jurnal..." : "Loading journal entries..."}</Text>
               </VStack>
             </Flex>
           ) : error ? (
             <Alert status="error" borderRadius="md">
               <AlertIcon />
               <Box>
-                <AlertTitle>Error loading journal entries</AlertTitle>
+                <AlertTitle>{language === "id" ? "Gagal memuat jurnal" : "Error loading journal entries"}</AlertTitle>
                 <AlertDescription>{error}</AlertDescription>
               </Box>
             </Alert>
@@ -444,10 +447,9 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
             <Alert status="info" borderRadius="md">
               <AlertIcon />
               <Box flex="1">
-                <AlertTitle>No Journal Entries Found</AlertTitle>
+                <AlertTitle>{language === "id" ? "Belum ada jurnal" : "No Journal Entries Found"}</AlertTitle>
                 <AlertDescription>
-                  This purchase doesn't have any associated journal entries yet. 
-                  Journal entries are typically created when the purchase is approved.
+                  {language === "id" ? "Setujui pembelian untuk membukukan jurnal." : "No journals yet. Approve the purchase to post its journal."}
                 </AlertDescription>
               </Box>
               <Button
@@ -457,7 +459,7 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
                 onClick={handleBackfill}
                 isLoading={backfilling}
               >
-                Backfill
+                {language === "id" ? "Buat jurnal" : "Backfill"}
               </Button>
             </Alert>
           ) : (
@@ -474,11 +476,9 @@ const PurchaseJournalEntriesModal: React.FC<PurchaseJournalEntriesModalProps> = 
 
           {(journalData?.count ?? 0) > 0 && (
             <Box mt={6} pt={4} borderTop="1px solid" borderColor="gray.200">
-              <Text fontSize="sm" color="gray.600">
+              <Text fontSize="sm" color="var(--text-secondary)">
                 <Icon as={FiInfo} mr={2} />
-                Journal entries are automatically created when purchases are approved and represent 
-                the accounting impact of the transaction. Each entry shows the debits and credits 
-                that affect your chart of accounts.
+                {language === "id" ? "Buka rincian setiap jurnal untuk memeriksa debit dan kredit." : "Expand an entry to review its debits and credits."}
               </Text>
             </Box>
           )}

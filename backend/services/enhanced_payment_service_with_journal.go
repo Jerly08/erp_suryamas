@@ -568,7 +568,7 @@ func (eps *EnhancedPaymentServiceWithJournal) CreateExpensePayment(req *ExpenseP
 		applyCashBankSnapshotToPayment(payment, snapshot)
 
 		// Generate payment code using vendor-style prefix (PAY-YYYY/MM-XXXX)
-		code, err := eps.generatePaymentCode(tx, req.Method, "VENDOR")
+		code, err := PaymentNumber(tx, "VENDOR", req.Date)
 		if err != nil {
 			return fmt.Errorf("failed to generate payment code: %w", err)
 		}
@@ -741,7 +741,7 @@ func (eps *EnhancedPaymentServiceWithJournal) createExpensePaymentDraft(req *Exp
 		}
 		applyCashBankSnapshotToPayment(payment, snapshot)
 
-		code, err := eps.generatePaymentCode(tx, req.Method, "VENDOR")
+		code, err := PaymentNumber(tx, "VENDOR", req.Date)
 		if err != nil {
 			return fmt.Errorf("failed to generate payment code: %w", err)
 		}
@@ -1863,7 +1863,7 @@ func (eps *EnhancedPaymentServiceWithJournal) CreatePaymentWithJournal(req *Paym
 		}
 
 		// Generate payment code
-		code, err := eps.generatePaymentCode(tx, req.Method, contact.Type)
+		code, err := PaymentNumber(tx, contact.Type, req.Date)
 		if err != nil {
 			return fmt.Errorf("failed to generate payment code: %w", err)
 		}
@@ -2896,28 +2896,6 @@ func (eps *EnhancedPaymentServiceWithJournal) autoDetectPaymentMethod(contactTyp
 }
 
 // generatePaymentCode generates unique payment code
-func (eps *EnhancedPaymentServiceWithJournal) generatePaymentCode(tx *gorm.DB, method, contactType string) (string, error) {
-	prefix := "PAY"
-	if contactType == "CUSTOMER" {
-		prefix = "RCV"
-	} else if contactType == "VENDOR" {
-		prefix = "PAY"
-	}
-
-	// Get current date
-	now := time.Now()
-	datePrefix := now.Format("2006/01")
-
-	// Find next sequence number
-	var count int64
-	tx.Model(&models.Payment{}).
-		Where("code LIKE ?", fmt.Sprintf("%s-%s-%%", prefix, datePrefix)).
-		Count(&count)
-
-	// Generate code
-	return fmt.Sprintf("%s-%s-%04d", prefix, datePrefix, count+1), nil
-}
-
 func (eps *EnhancedPaymentServiceWithJournal) calculateReceivableSettlementBookAmount(tx *gorm.DB, req *PaymentWithJournalRequest) (float64, error) {
 	totalSettlementBookIDR := 0.0
 	remainingAmount := req.Amount

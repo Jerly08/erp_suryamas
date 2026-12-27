@@ -1,3 +1,4 @@
+import { useTranslation } from '@/hooks/useTranslation';
 import React, { useState, useEffect } from 'react';
 import {
     Modal,
@@ -58,6 +59,7 @@ interface EditableItem {
 }
 
 const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps> = ({ isOpen, onClose }) => {
+    const { t } = useTranslation();
     const [templates, setTemplates] = useState<ComponentTemplate[]>([]);
     const [loading, setLoading] = useState(false);
     const [deleteId, setDeleteId] = useState<number | null>(null);
@@ -126,11 +128,11 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
         if (deleteId === null) return;
         try {
             await componentTemplateService.deleteTemplate(deleteId);
-            toast({ title: 'Template berhasil dihapus', status: 'success', isClosable: true });
+            toast({ title: t('bom.templateDeleted'), status: 'success', isClosable: true });
             if (editingId === deleteId) resetForm();
             fetchTemplates();
         } catch (error: any) {
-            toast({ title: 'Gagal menghapus template', description: error.message, status: 'error', isClosable: true });
+            toast({ title: t('bom.deleteTemplateFailed'), description: error.message, status: 'error', isClosable: true });
         } finally {
             setDeleteId(null);
         }
@@ -191,12 +193,12 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
 
     const handleSave = async () => {
         if (!formName.trim()) {
-            toast({ title: 'Nama template wajib diisi', status: 'warning', isClosable: true });
+            toast({ title: t('bom.templateNameRequired'), status: 'warning', isClosable: true });
             return;
         }
         const validItems = formItems.filter((item) => item.component_product_id > 0 && item.requirement_quantity > 0);
         if (validItems.length === 0) {
-            toast({ title: 'Tambahkan minimal 1 komponen', status: 'warning', isClosable: true });
+            toast({ title: t('bom.itemRequired'), status: 'warning', isClosable: true });
             return;
         }
 
@@ -210,16 +212,16 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
 
             if (formMode === 'edit' && editingId) {
                 await componentTemplateService.updateTemplate(editingId, payload);
-                toast({ title: 'Template berhasil diperbarui!', status: 'success', isClosable: true });
+                toast({ title: t('bom.templateUpdated'), status: 'success', isClosable: true });
             } else {
                 await componentTemplateService.createTemplate(payload);
-                toast({ title: 'Template berhasil disimpan!', status: 'success', isClosable: true });
+                toast({ title: t('bom.templateSaved'), status: 'success', isClosable: true });
             }
 
             resetForm();
             fetchTemplates();
         } catch (error: any) {
-            toast({ title: 'Gagal menyimpan template', description: error.response?.data?.error || error.message, status: 'error', isClosable: true });
+            toast({ title: t('bom.templateError'), description: error.response?.data?.error || error.message, status: 'error', isClosable: true });
         } finally {
             setSaving(false);
         }
@@ -237,39 +239,39 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
     const renderForm = () => (
         <Box mb={5} p={4} borderWidth="2px" borderRadius="md" borderColor={formMode === 'edit' ? 'orange.300' : 'blue.300'} bg={formMode === 'edit' ? editSectionBg : sectionBg}>
             <Text fontWeight="bold" fontSize="md" mb={3} color={formMode === 'edit' ? 'orange.700' : 'blue.700'}>
-                {formMode === 'edit' ? `Edit Template: ${formName}` : 'Buat Template Baru'}
+                {formMode === 'edit' ? `${t('bom.editTemplate')} · ${formName}` : t('bom.newTemplate')}
             </Text>
 
             <HStack spacing={4} mb={3}>
                 <FormControl isRequired flex={2}>
-                    <FormLabel fontSize="sm">Nama Template</FormLabel>
-                    <Input size="sm" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} placeholder="e.g. Paket Lapangan Padel Standard" value={formName} onChange={(e) => setFormName(e.target.value)} />
+                    <FormLabel fontSize="sm">{t('bom.templateName')}</FormLabel>
+                    <Input size="sm" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} placeholder={t('bom.nameHint')} value={formName} onChange={(e) => setFormName(e.target.value)} />
                 </FormControl>
                 <FormControl flex={3}>
-                    <FormLabel fontSize="sm">Deskripsi</FormLabel>
-                    <Input size="sm" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} placeholder="Opsional" value={formDescription} onChange={(e) => setFormDescription(e.target.value)} />
+                    <FormLabel fontSize="sm">{t('bom.desc')}</FormLabel>
+                    <Input size="sm" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} placeholder={t('bom.optional')} value={formDescription} onChange={(e) => setFormDescription(e.target.value)} />
                 </FormControl>
             </HStack>
 
             <Flex justify="space-between" align="center" mb={2}>
-                <Text fontSize="sm" fontWeight="semibold" color={textColor}>Komponen:</Text>
-                <Button leftIcon={<FiPlus />} size="xs" colorScheme="blue" variant="outline" onClick={handleAddItem}>Add Component</Button>
+                <Text fontSize="sm" fontWeight="semibold" color={textColor}>{t('bom.parts')}</Text>
+                <Button leftIcon={<FiPlus />} size="xs" colorScheme="blue" variant="outline" onClick={handleAddItem}>{t('bom.addComponent')}</Button>
             </Flex>
 
             {formItems.length === 0 ? (
                 <Box textAlign="center" py={3} bg={panelBg} borderRadius="md" borderWidth="1px" borderColor={borderColor}>
-                    <Text fontSize="sm" color={mutedTextColor}>Belum ada komponen. Klik &quot;Add Component&quot; untuk menambah.</Text>
+                    <Text fontSize="sm" color={mutedTextColor}>{t('bom.noComponents')}</Text>
                 </Box>
             ) : (
                 <Box overflowX="auto" borderWidth="1px" borderRadius="md" bg={panelBg} borderColor={borderColor}>
                     <Table size="sm" variant="simple">
                         <Thead bg={tableHeadBg}>
                             <Tr>
-                                <Th w="35%">Material</Th>
-                                <Th w="15%">Category</Th>
-                                <Th w="12%" isNumeric>Req Qty</Th>
-                                <Th w="12%">Unit</Th>
-                                <Th w="20%">Notes</Th>
+                                <Th w="35%">{t('bom.material')}</Th>
+                                <Th w="15%">{t('bom.category')}</Th>
+                                <Th w="12%" isNumeric>{t('bom.required')}</Th>
+                                <Th w="12%">{t('bom.unit')}</Th>
+                                <Th w="20%">{t('bom.notes')}</Th>
                                 <Th w="6%"></Th>
                             </Tr>
                         </Thead>
@@ -281,11 +283,11 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                                             options={productOptions}
                                             value={item.component_product_id ? item.component_product_id.toString() : ''}
                                             onChange={(val) => handleItemChange(idx, 'component_product_id', typeof val === 'string' ? parseInt(val) : val)}
-                                            placeholder="Select material..."
+                                            placeholder={t('bom.select')}
                                         />
                                     </Td>
                                     <Td>
-                                        <Input size="sm" value={item.category_str} onChange={(e) => handleItemChange(idx, 'category_str', e.target.value)} placeholder="Category" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                        <Input size="sm" value={item.category_str} onChange={(e) => handleItemChange(idx, 'category_str', e.target.value)} placeholder={t('bom.category')} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                     </Td>
                                     <Td>
                                         <Input size="sm" type="number" min={1} value={item.requirement_quantity} onChange={(e) => handleItemChange(idx, 'requirement_quantity', parseFloat(e.target.value) || 0)} textAlign="right" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
@@ -294,10 +296,10 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                                         <Input size="sm" value={item.base_unit} onChange={(e) => handleItemChange(idx, 'base_unit', e.target.value)} placeholder="pcs" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                     </Td>
                                     <Td>
-                                        <Input size="sm" value={item.notes} onChange={(e) => handleItemChange(idx, 'notes', e.target.value)} placeholder="Notes" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                        <Input size="sm" value={item.notes} onChange={(e) => handleItemChange(idx, 'notes', e.target.value)} placeholder={t('bom.notes')} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                     </Td>
                                     <Td>
-                                        <IconButton aria-label="Remove" icon={<FiTrash2 />} size="xs" colorScheme="red" variant="ghost" onClick={() => handleRemoveItem(idx)} />
+                                        <IconButton aria-label={t('bom.remove')} icon={<FiTrash2 />} size="xs" colorScheme="red" variant="ghost" onClick={() => handleRemoveItem(idx)} />
                                     </Td>
                                 </Tr>
                             ))}
@@ -307,7 +309,7 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
             )}
 
             <HStack mt={3} justify="flex-end" spacing={2}>
-                <Button size="sm" leftIcon={<FiX />} variant="ghost" onClick={resetForm}>Batal</Button>
+                <Button size="sm" leftIcon={<FiX />} variant="ghost" onClick={resetForm}>{t('bom.cancel')}</Button>
                 <Button
                     size="sm"
                     leftIcon={<FiSave />}
@@ -316,7 +318,7 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                     isLoading={saving}
                     isDisabled={!formName.trim() || formItems.length === 0}
                 >
-                    {formMode === 'edit' ? 'Update Template' : 'Simpan Template'}
+                    {formMode === 'edit' ? t('bom.updateTemplate') : t('bom.storeTemplate')}
                 </Button>
             </HStack>
         </Box>
@@ -329,10 +331,10 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                 <ModalContent maxH="90vh" bg={modalBg} border="1px solid" borderColor={borderColor}>
                     <ModalHeader borderBottomWidth="1px" borderColor={borderColor} color={textColor}>
                         <Flex justify="space-between" align="center" pr={8}>
-                            <Text>Kelola Component Templates</Text>
+                            <Text>{t('bom.manageParts')}</Text>
                             {formMode === 'none' && (
                                 <Button leftIcon={<FiPlus />} size="sm" colorScheme="blue" onClick={handleStartCreate}>
-                                    Buat Template Baru
+                                    {t('bom.newTemplate')}
                                 </Button>
                             )}
                         </Flex>
@@ -347,8 +349,8 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                             <Flex justify="center" py={10}><Spinner size="lg" color="blue.500" /></Flex>
                         ) : templates.length === 0 && formMode === 'none' ? (
                             <Box textAlign="center" py={10}>
-                                <Text color={mutedTextColor} fontSize="md" mb={3}>Belum ada template tersimpan.</Text>
-                                <Button leftIcon={<FiPlus />} colorScheme="blue" size="sm" onClick={handleStartCreate}>Buat Template Pertama</Button>
+                                <Text color={mutedTextColor} fontSize="md" mb={3}>{t('bom.emptyTemplates')}</Text>
+                                <Button leftIcon={<FiPlus />} colorScheme="blue" size="sm" onClick={handleStartCreate}>{t('bom.firstTemplate')}</Button>
                             </Box>
                         ) : (
                             <Accordion allowMultiple>
@@ -359,13 +361,13 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                                                 <AccordionButton flex="1" _expanded={{ bg: sectionBg }}>
                                                     <Flex flex="1" align="center" gap={3}>
                                                         <Text fontWeight="semibold" color={textColor}>{tpl.name}</Text>
-                                                        <Badge colorScheme="purple" fontSize="xs">{tpl.items?.length || 0} items</Badge>
+                                                        <Badge colorScheme="purple" fontSize="xs">{tpl.items?.length || 0} {t('bom.components')}</Badge>
                                                         <Text fontSize="xs" color={mutedTextColor}>{formatDate(tpl.created_at)}</Text>
                                                     </Flex>
                                                     <AccordionIcon />
                                                 </AccordionButton>
                                                 <IconButton
-                                                    aria-label="Edit template"
+                                                    aria-label={t('bom.editTemplate')}
                                                     icon={<FiEdit />}
                                                     size="sm"
                                                     colorScheme="blue"
@@ -374,7 +376,7 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                                                     ml={1}
                                                 />
                                                 <IconButton
-                                                    aria-label="Delete template"
+                                                    aria-label={t('bom.deleteTemplate')}
                                                     icon={<FiTrash2 />}
                                                     size="sm"
                                                     colorScheme="red"
@@ -392,11 +394,11 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                                                 <Table size="sm" variant="simple">
                                                     <Thead bg={tableHeadBg}>
                                                         <Tr>
-                                                            <Th>Material</Th>
-                                                            <Th>Category</Th>
-                                                            <Th isNumeric>Req Qty</Th>
-                                                            <Th>Unit</Th>
-                                                            <Th>Notes</Th>
+                                                            <Th>{t('bom.material')}</Th>
+                                                            <Th>{t('bom.category')}</Th>
+                                                            <Th isNumeric>{t('bom.required')}</Th>
+                                                            <Th>{t('bom.unit')}</Th>
+                                                            <Th>{t('bom.notes')}</Th>
                                                         </Tr>
                                                     </Thead>
                                                     <Tbody>
@@ -406,7 +408,7 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                                                                     <Text fontSize="sm" fontWeight="medium" color={textColor}>
                                                                         {item.component_product
                                                                             ? `${item.component_product.code ? item.component_product.code + ' - ' : ''}${item.component_product.name}`
-                                                                            : `Product ID: ${item.component_product_id}`}
+                                                                            : `${t('bom.productId')} ${item.component_product_id}`}
                                                                     </Text>
                                                                 </Td>
                                                                 <Td>
@@ -427,7 +429,7 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
                         )}
                     </ModalBody>
                     <ModalFooter borderTopWidth="1px" borderColor={borderColor} bg={footerBg}>
-                        <Button onClick={onClose}>Tutup</Button>
+                        <Button onClick={onClose}>{t('bom.close')}</Button>
                     </ModalFooter>
                 </ModalContent>
             </Modal>
@@ -436,11 +438,11 @@ const ComponentTemplateManagerModal: React.FC<ComponentTemplateManagerModalProps
             <AlertDialog isOpen={deleteId !== null} leastDestructiveRef={cancelRef as any} onClose={() => setDeleteId(null)}>
                 <AlertDialogOverlay>
                     <AlertDialogContent>
-                        <AlertDialogHeader>Hapus Template</AlertDialogHeader>
-                        <AlertDialogBody>Apakah Anda yakin ingin menghapus template ini? Aksi ini tidak dapat dibatalkan.</AlertDialogBody>
+                        <AlertDialogHeader>{t('bom.deleteTemplate')}</AlertDialogHeader>
+                        <AlertDialogBody>{t('bom.confirmTemplate')}</AlertDialogBody>
                         <AlertDialogFooter>
-                            <Button ref={cancelRef as any} onClick={() => setDeleteId(null)}>Batal</Button>
-                            <Button colorScheme="red" onClick={handleDelete} ml={3}>Hapus</Button>
+                            <Button ref={cancelRef as any} onClick={() => setDeleteId(null)}>{t('bom.cancel')}</Button>
+                            <Button colorScheme="red" onClick={handleDelete} ml={3}>{t('bom.delete')}</Button>
                         </AlertDialogFooter>
                     </AlertDialogContent>
                 </AlertDialogOverlay>

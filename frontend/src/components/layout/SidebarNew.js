@@ -107,7 +107,7 @@ const getMenuGroups = (t, companyType) => {
           roles: ["ADMIN", "FINANCE", "FINANCE_MANAGER", "INVENTORY_MANAGER", "DIRECTOR"],
         },
         {
-          name: "Master BOMs",
+          name: t("bom.title"),
           icon: FiBox,
           href: "/boms",
           module: "boms",

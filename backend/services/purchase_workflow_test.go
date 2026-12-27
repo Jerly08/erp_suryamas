@@ -27,6 +27,7 @@ func TestPurchaseApprovalRoutesToAccountingThenFinalApprovalPosts(t *testing.T) 
 		&models.SSOTJournalEntry{},
 		&models.SSOTJournalLine{},
 		&models.Product{},
+		&models.Inventory{},
 		&models.PurchaseRequest{},
 		&models.PurchaseRequestItem{},
 		&models.Purchase{},
@@ -798,6 +799,7 @@ func newPurchaseWorkflowFixture(t *testing.T) *purchaseWorkflowFixture {
 		&models.SSOTJournalEntry{},
 		&models.SSOTJournalLine{},
 		&models.Product{},
+		&models.Inventory{},
 		&models.PurchaseRequest{},
 		&models.PurchaseRequestItem{},
 		&models.PurchaseRequestDocument{},
@@ -976,4 +978,80 @@ func (f *purchaseWorkflowFixture) approvalActionByRole(t *testing.T, requestID u
 
 	t.Fatalf("approval action for role %s not found", role)
 	return models.ApprovalAction{}
+}
+
+func TestPurchaseApprovalTracksStockOnceAndRollsBackFailedBatch(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&models.Product{}, &models.Inventory{}))
+	p := models.Product{Code: "DRV-UJI", Name: "Driver LED", Stock: 10, CostPrice: 20000, PurchasePrice: 30000}
+	require.NoError(t, db.Create(&p).Error)
+	missing := p.ID + 1
+	po := models.Purchase{ID: 45, Code: "PO-45", Date: time.Now(), PurchaseItems: []models.PurchaseItem{
+		{ProductID: &p.ID, Quantity: 10, UnitPrice: 40000, TotalPrice: 400000},
+		{ProductID: &missing, Quantity: 1, UnitPrice: 40000, TotalPrice: 40000},
+	}}
+	post := func() error {
+		return db.Transaction(func(tx *gorm.DB) error { return updateProductStockOnApproval(tx, &po, map[uint]struct{}{}) })
+	}
+	require.Error(t, post())
+	require.NoError(t, db.First(&p, p.ID).Error)
+	require.Equal(t, 10, p.Stock)
+	po.PurchaseItems = po.PurchaseItems[:1]
+	require.NoError(t, post())
+	require.NoError(t, post())
+	require.NoError(t, db.First(&p, p.ID).Error)
+	require.Equal(t, 20, p.Stock)
+	require.Equal(t, 30000.0, p.CostPrice)
+	var rows []models.Inventory
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, po.ID, rows[0].ReferenceID)
+	require.Equal(t, 400000.0, rows[0].TotalCost)
+	require.Equal(t, 10, rows[0].Quantity)
+	undo := func() error {
+		return db.Transaction(func(tx *gorm.DB) error { return reversePurchaseStock(tx, &po, false, map[uint]struct{}{}) })
+	}
+	require.NoError(t, undo())
+	require.NoError(t, undo())
+	require.NoError(t, db.First(&p, p.ID).Error)
+	require.Equal(t, 10, p.Stock)
+	require.Equal(t, 20000.0, p.CostPrice)
+	require.NoError(t, db.Find(&rows).Error)
+	require.Empty(t, rows)
+	require.NoError(t, post())
+	require.NoError(t, db.First(&p, p.ID).Error)
+	require.Equal(t, 20, p.Stock)
+	require.Equal(t, 30000.0, p.CostPrice)
+
+}
+
+func TestCancelPostedCreditPurchaseReversesCardStockAndJournal(t *testing.T) {
+	f := newPurchaseWorkflowFixture(t)
+	db := f.db
+	require.NoError(t, db.AutoMigrate(&models.SaleBackorderAllocation{}))
+	product := models.Product{Code: "SKU-R", Name: "Driver", Stock: 2, CostPrice: 500}
+	require.NoError(t, db.Create(&product).Error)
+	po, item := f.createDraftPurchase(t, "PO-R", 1000)
+	require.NoError(t, db.Model(&item).Updates(map[string]interface{}{"product_id": product.ID, "expense_account_id": f.expenseAccount.ID}).Error)
+	require.NoError(t, db.Model(po).Updates(map[string]interface{}{"status": models.PurchaseStatusApproved, "credit_account_id": f.liabilityAccount.ID}).Error)
+	require.ErrorContains(t, f.service.postFinalApprovedPurchase(po.ID), "inventory account not found")
+	require.NoError(t, db.First(&product, product.ID).Error)
+	require.Equal(t, 2, product.Stock)
+	inventory := createTestAccount(t, db, "1103-001", "Inventory", models.AccountTypeAsset, 1000)
+	require.NoError(t, f.service.postFinalApprovedPurchase(po.ID))
+	require.NoError(t, db.First(&product, product.ID).Error)
+	require.Equal(t, 3, product.Stock)
+	require.NoError(t, f.service.DeletePurchase(po.ID))
+	require.NoError(t, db.First(&product, product.ID).Error)
+	require.Equal(t, 2, product.Stock)
+	var count int64
+	require.NoError(t, db.Model(&models.Inventory{}).Where("reference_id=?", po.ID).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, db.Model(&models.SSOTJournalEntry{}).Where("source_id=?", po.ID).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, db.First(&f.liabilityAccount, f.liabilityAccount.ID).Error)
+	require.Zero(t, f.liabilityAccount.Balance)
+	require.NoError(t, db.First(&inventory, inventory.ID).Error)
+	require.Equal(t, 1000.0, inventory.Balance)
 }

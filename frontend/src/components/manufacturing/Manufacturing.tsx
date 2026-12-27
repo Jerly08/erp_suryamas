@@ -89,6 +89,7 @@ type Order = {
     id: number;
     date: string;
     action: string;
+    actor_id:number; reverses_id?:number;
     quantity: number;
     note: string;
     amount: string;
@@ -240,6 +241,7 @@ export default function Manufacturing() {
     reserve: t("Reservasi bahan", "Reserve materials"),
     issue: t("Keluarkan bahan", "Issue materials"),
     receive: t("Terima hasil", "Receive output"),
+    reverse: t("Pembalikan", "Reversal"),
     cancel: t("Batalkan perintah", "Cancel order"),
     request: t("Buat draf permintaan pembelian", "Draft purchase request"),
   };
@@ -291,6 +293,15 @@ export default function Manufacturing() {
   function fail(e: unknown) {
     const msg = (e as { response?: { data?: { error?: string } } })?.response
       ?.data?.error;
+    if(msg==="hasil sudah keluar atau dicadangkan"){setError(t("Hasil produksi sudah keluar atau dicadangkan. Periksa mutasi stok sebelum membalik.","Output has been issued or reserved. Review inventory movements before reversing."));return;}
+    if (msg?.startsWith("CLOSED_PERIOD:")) {
+      const day = msg.slice("CLOSED_PERIOD:".length);
+      setError(t(
+        `Periode untuk tanggal ${day} sudah ditutup. Pilih tanggal dalam periode terbuka.`,
+        `The accounting period for ${day} is closed. Choose a date in an open period.`,
+      ));
+      return;
+    }
     setError(
       msg ||
         t(
@@ -345,6 +356,8 @@ export default function Manufacturing() {
     ["SEMI", "FINISHED"].includes(products.get(id)?.production_kind || "");
   const orders = data?.orders || [];
   const current = orders.find((o) => o.id === selected);
+  const undone=new Set(current?.events.map(event=>event.reverses_id));
+  const lastPosted=current?.events.slice().reverse().find(event=>["issue","receive"].includes(event.action)&&event.journal_id&&!undone.has(event.id));
   useEffect(() => {
     if (creating || current) {
       detailsRef.current?.focus({ preventScroll: true });
@@ -1207,6 +1220,21 @@ export default function Manufacturing() {
                           )}
                         </>
                       )}
+                    {data.post && lastPosted && ["IN_PROGRESS","COMPLETED"].includes(current.status) && (
+                      <Stack borderWidth="1px" p={4} rounded="lg" spacing={3}>
+                        {section(t("Koreksi produksi","Production correction"))}
+                        <Text fontSize="sm">{t("Transaksi terakhir","Latest posting")} · {labels[lastPosted.action]} · {lastPosted.quantity} {products.get(current.product_id)?.unit} · {money(lastPosted.amount)} · #{lastPosted.journal_id}</Text>
+                        <Text fontSize="sm" color={muted}>{lastPosted.action==="receive"?t("Pembalikan mengembalikan barang jadi ke proses. Untuk mengubah biaya, balik penerimaan lalu pengeluaran bahan.","Reversing a receipt restores work in progress. To change costs, reverse receipts before material issues."):t("Bahan kembali ke stok dan reservasi dipulihkan. Anda dapat mencatat ulang pemakaian dan biaya.","Materials return to stock and reservations are restored. You can enter corrected usage and costs.")}</Text>
+                        {current.status==="COMPLETED"&&fields}
+                        <Text fontSize="sm">{t("Isi alasan koreksi di kolom Catatan dan periksa tanggal produksi.","Enter the correction reason in Notes and verify the production date.")}</Text>
+                        <Box><Button colorScheme="red" variant="outline" isDisabled={busy||!date||!note.trim()} onClick={()=>setPending({
+                        title:t("Balik transaksi terakhir?","Reverse latest posting?"),
+                        details:[mo(current.id)+" · "+name(current.product_id),labels[lastPosted.action]+" · "+money(lastPosted.amount)+" · #"+lastPosted.journal_id,date+" · "+note],
+                        warning:t("Sistem akan membuat mutasi stok dan jurnal pembalik. Riwayat asal tetap tersimpan.","This creates an offsetting movement and journal. The original history is retained."),
+                        confirm:t("Konfirmasi pembalikan","Confirm reversal"),destructive:true,
+                        submit:()=>void save("/orders/"+current.id+"/reverse",{version:current.version,date,note})
+                        })}>{lastPosted.action==="receive"?t("Balik penerimaan","Reverse receipt"):t("Balik pengeluaran bahan","Reverse issue")}</Button></Box>
+                      </Stack>)}
                     {section(t("Riwayat perintah", "Order history"))}
                     <GridTable
                       columns={[
@@ -1220,7 +1248,7 @@ export default function Manufacturing() {
                       empty={empty}
                       rows={current.events.map((e) => [
                         e.date.slice(0, 10),
-                        labels[e.action],
+                        labels[e.action]+(e.reverses_id?" → #"+current.events.find(x=>x.id===e.reverses_id)?.journal_id:""),
                         e.quantity || "—",
                         money(e.amount),
                         e.journal_id
@@ -1228,7 +1256,7 @@ export default function Manufacturing() {
                           : e.purchase_request_id
                             ? "PR-" + mo(current.id)
                             : "—",
-                        e.note,
+                        [e.note,t("Pengguna","User")+" #"+e.actor_id].filter(Boolean).join(" · "),
                       ])}
                     />
                   </Stack>

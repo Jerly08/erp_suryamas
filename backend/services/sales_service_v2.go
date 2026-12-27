@@ -1391,7 +1391,7 @@ func (s *SalesServiceV2) createInvoiceDocumentFromSalesOrder(tx *gorm.DB, order 
 	} else {
 		// This only supports lightweight service construction in legacy tests.
 		// Production always supplies SettingsService, which serializes numbering.
-		invoiceCode = s.generateSaleCode()
+		invoiceCode = s.generateSaleCode(order.Date)
 	}
 
 	sourceOrderID := order.ID
@@ -1618,7 +1618,7 @@ func (s *SalesServiceV2) CreateInvoice(saleID uint, userID uint) (*models.Sale, 
 	} else {
 		// Fallback to old method if no invoice type specified
 		log.Printf("⚠️ No invoice type specified for sale #%d, using fallback method", sale.ID)
-		sale.InvoiceNumber = s.generateInvoiceNumber(tx)
+		sale.InvoiceNumber = s.generateInvoiceNumber(tx, sale.Date)
 		log.Printf("📄 Generated fallback invoice number: %s", sale.InvoiceNumber)
 	}
 
@@ -2457,7 +2457,7 @@ func (s *SalesServiceV2) GetSaleByID(saleID uint) (*models.Sale, error) {
 		Preload("PaymentSchedules", func(db *gorm.DB) *gorm.DB {
 			return db.Order("sequence ASC")
 		}).
-		Preload("SalePayments").
+		Preload("SalePayments", func(db *gorm.DB) *gorm.DB { return db.Order("payment_date ASC, id ASC") }).
 		Preload("SaleReturns", func(db *gorm.DB) *gorm.DB {
 			return db.Order("date DESC, id DESC")
 		}).
@@ -2475,8 +2475,42 @@ func (s *SalesServiceV2) GetSaleByID(saleID uint) (*models.Sale, error) {
 		}
 		sale.LinkedInvoices = rows[0].LinkedInvoices
 	}
+	if err := s.attachReceiptDetails(sale.ID, sale.SalePayments); err != nil {
+		return nil, err
+	}
 	hydrateSalePaymentScheduleProgress(&sale)
 	return &sale, nil
+}
+
+// Only resolve a settlement link if the receipt was allocated to this invoice.
+func (s *SalesServiceV2) attachReceiptDetails(saleID uint, payments []models.SalePayment) error {
+	linked := false
+	for _, payment := range payments {
+		if strings.HasPrefix(payment.Reference, "Payment ID: ") {
+			linked = true
+			break
+		}
+	}
+	if !linked {
+		return nil
+	}
+	var receipts []models.Payment
+	if err := s.db.Select("payments.id, payments.code, payments.reference").
+		Joins("JOIN payment_allocations pa ON pa.payment_id = payments.id").
+		Where("pa.invoice_id = ?", saleID).Find(&receipts).Error; err != nil {
+		return fmt.Errorf("loading invoice receipts: %w", err)
+	}
+	byRef := make(map[string]models.Payment, len(receipts))
+	for _, receipt := range receipts {
+		byRef[fmt.Sprintf("Payment ID: %d", receipt.ID)] = receipt
+	}
+	for i := range payments {
+		if receipt, ok := byRef[payments[i].Reference]; ok {
+			payments[i].ReceiptCode = receipt.Code
+			payments[i].ReceiptReference = models.StripInternalPaymentReference(receipt.Reference)
+		}
+	}
+	return nil
 }
 
 // DeleteSale is retained for backwards-compatible callers. It follows the same
@@ -2491,10 +2525,11 @@ func (s *SalesServiceV2) GetSalePayments(saleID uint) ([]models.SalePayment, err
 	if err := s.db.Where("sale_id = ?", saleID).
 		Preload("User").
 		Preload("CashBank").
+		Order("payment_date ASC, id ASC").
 		Find(&payments).Error; err != nil {
 		return nil, fmt.Errorf("failed to get sale payments: %v", err)
 	}
-	return payments, nil
+	return payments, s.attachReceiptDetails(saleID, payments)
 }
 
 // ValidateStockForCreate validates stock for each item in the sale create request and returns warnings without mutating state
@@ -2662,20 +2697,20 @@ func (s *SalesServiceV2) ValidateStockForCreate(req models.StockValidationReques
 // Helper functions
 // Deprecated: generateSaleCode is no longer used. Sales codes are now generated
 // through the settings service using GetNextSalesNumber() for consistent prefixing.
-func (s *SalesServiceV2) generateSaleCode() string {
+func (s *SalesServiceV2) generateSaleCode(date time.Time) string {
 	var count int64
 	s.db.Model(&models.Sale{}).Count(&count)
-	return fmt.Sprintf("SO-%s-%05d", time.Now().Format("200601"), count+1)
+	return fmt.Sprintf("SO-%s-%05d", date.In(documentZone).Format("200601"), count+1)
 }
 
-func (s *SalesServiceV2) generateInvoiceNumber(tx *gorm.DB) string {
+func (s *SalesServiceV2) generateInvoiceNumber(tx *gorm.DB, date time.Time) string {
 	var count int64
 	query := tx
 	if query == nil {
 		query = s.db
 	}
 	query.Model(&models.Sale{}).Where("invoice_number IS NOT NULL").Count(&count)
-	return fmt.Sprintf("INV-%s-%05d", time.Now().Format("200601"), count+1)
+	return fmt.Sprintf("INV-%s-%05d", date.In(documentZone).Format("200601"), count+1)
 }
 
 func (s *SalesServiceV2) generatePaymentNumber() string {

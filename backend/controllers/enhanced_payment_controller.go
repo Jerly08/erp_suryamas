@@ -274,7 +274,7 @@ func (ctrl *EnhancedPaymentController) processEnhancedPayment(req *EnhancedPayme
 	}
 
 	// Generate unique code
-	code, err := ctrl.generatePaymentCode(tx, req.Method)
+	code, err := ctrl.generatePaymentCode(tx, req.Method, req.Date)
 	if err != nil {
 		tx.Rollback()
 		return nil, nil, nil, fmt.Errorf("failed to generate payment code: %v", err)
@@ -524,13 +524,13 @@ func (ctrl *EnhancedPaymentController) autoSelectCashBank(method string, amount 
 // Additional helper methods would continue here...
 // (generatePaymentCode, updateCashBankBalance, createPaymentJournalEntries, etc.)
 
-func (ctrl *EnhancedPaymentController) generatePaymentCode(tx *gorm.DB, method string) (string, error) {
+func (ctrl *EnhancedPaymentController) generatePaymentCode(tx *gorm.DB, method string, date time.Time) (string, error) {
 	prefix := "PAY"
 	if method == "RECEIVABLE" {
 		prefix = "RCV"
 	}
 
-	now := time.Now()
+	now := date.In(time.FixedZone("WIB", 25200))
 	year := now.Year()
 	month := int(now.Month())
 

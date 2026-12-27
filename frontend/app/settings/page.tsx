@@ -328,11 +328,38 @@ const SettingsPage: React.FC = () => {
     startDate?: string | null,
     endDate?: string | null,
   ) => formatPeriodRange(startDate, endDate, locale);
+  const localText = (id: string, en: string) => language === "id" ? id : en;
+  const historyTitles: Record<string, string> = {
+    SNAPSHOT: localText("Arsip diperbarui", "Snapshot updated"),
+    CLOSED: localText("Periode ditutup", "Period closed"),
+    REOPENED: localText("Periode dibuka kembali", "Period reopened"),
+    NOTE: localText("Catatan tutup buku", "Closing note"),
+  };
   const formatPeriodHistoryDescription = (
     item: ClosedPeriod,
     event: PeriodHistoryEvent,
   ) => {
     let description = event.description;
+    if (event.type === "NOTE") {
+      return description === "First period closing - no previous closed period found."
+        ? closingText(description)
+        : description;
+    }
+    const posted = description.match(/^Ditutup pada (.+) oleh user #(\d+)\. Jurnal closing ID: (\d+)$/);
+    if (event.type === "CLOSED" && posted) {
+      const actor = item.closed_by_name || localText("Pengguna", "User") + " #" + posted[2];
+      return actor + " · " + localText("Jurnal penutup", "Closing journal") + " #" + posted[3];
+    }
+    if (event.type === "SNAPSHOT") {
+      return localText("Arsip laporan telah diperbarui setelah perubahan periode.", "Reports were archived again after the period changed.");
+    }
+    if (event.type === "CLOSED" && description.startsWith("Period closing berhasil diposting")) {
+      const number = description.match(/ID (\d+)$/)?.[1];
+      return localText("Jurnal penutup telah dibukukan", "Closing journal posted") + (number ? " #" + number : "");
+    }
+    if (event.type === "REOPENED" && description.startsWith("Period closing dibuka kembali")) {
+      return description.replace(/^Period closing dibuka kembali/, historyTitles.REOPENED).replace(". Alasan: ", localText(". Alasan: ", ". Reason: "));
+    }
 
     if (event.type === "CLOSED" && item.closed_by_name) {
       description = description.replace(
@@ -348,13 +375,47 @@ const SettingsPage: React.FC = () => {
       );
     }
 
+    if (language === "en") {
+      return description.replace(/^Ditutup pada /, "Closed on ").replace(/^Dibuka kembali pada /, "Reopened on ").replace(" oleh ", " by ").replace(". Alasan: ", ". Reason: ");
+    }
     return description;
   };
+
+  function closingText(msg:string){
+    if(language!=="id"||!msg)return msg;
+    const labels: Record<string,string>={
+     "First period closing - no previous closed period found.":"Ini tutup buku pertama. Belum ada periode yang ditutup.",
+     "No revenue or expense balances to close.":"Tidak ada saldo pendapatan atau beban yang perlu ditutup.",
+     "End date must be after last closing date.":"Tanggal akhir harus setelah tutup buku terakhir.",
+     "Selected period overlaps an existing accounting period record.":"Periode ini tumpang tindih dengan periode yang sudah tercatat.",
+     "Close Revenue Accounts to Retained Earnings":"Pindahkan pendapatan ke laba ditahan",
+     "Close Expense Accounts to Retained Earnings":"Pindahkan beban ke laba ditahan",
+     "Revenue Accounts (Total)":"Total akun pendapatan",
+     "Expense Accounts (Total)":"Total akun beban",
+    };
+    const dates=msg.match(/\d{4}-\d{2}-\d{2}/g)||[];
+    if(dates.length&&msg.startsWith("End date must be on or before "))return "Tanggal akhir paling lambat "+dates[0]+".";
+    if(dates.length&&msg.startsWith("End date must be before "))return "Tanggal akhir harus sebelum "+dates[0]+". Tunggu sampai periode berakhir.";
+    if(dates.length&&msg.startsWith("Start date must be "))return "Tanggal mulai harus "+dates[0]+" sesuai penutupan terakhir.";
+    if(dates.length===2&&(msg.startsWith("Re-closing reopened")||msg.startsWith("Latest period")))return "Tutup kembali periode "+dates.join(" – ")+" terlebih dahulu.";
+    return labels[msg]||msg;
+  }
   const periodClosingInfoMessages =
     periodClosingPreview?.validation_messages.filter(
       (msg) => !periodClosingPreview.blocking_messages?.includes(msg),
     ) ?? [];
   const latestClosingHistory = closingHistory[0] ?? null;
+
+  // The service also emits a summary for the latest journal in the audit log.
+  const historyEvents = (item: ClosedPeriod) => {
+    const events = item.history_events || [];
+    const recorded = new Set(events.filter(e => e.type === "CLOSED" && e.description.startsWith("Ditutup pada "))
+      .map(e => e.description.match(/Jurnal closing ID: (\d+)$/)?.[1]).filter(Boolean));
+    return events.filter(e => {
+      const id = e.description.match(/^Period closing berhasil diposting dengan jurnal closing ID (\d+)$/)?.[1];
+      return e.type !== "CLOSED" || !id || !recorded.has(id);
+    });
+  };
 
   const renderClosingHistoryItem = (
     item: ClosedPeriod,
@@ -376,11 +437,11 @@ const SettingsPage: React.FC = () => {
             colorScheme={item.is_closed ? "green" : "orange"}
             fontSize="2xs"
           >
-            {item.is_closed ? "Tertutup" : "Terbuka"}
+            {item.is_closed ? localText("Tertutup","Closed") : localText("Terbuka","Open")}
           </Badge>
           {item.can_reopen ? (
             <Badge colorScheme="blue" variant="subtle" fontSize="2xs">
-              Periode Terbaru
+              {localText("Periode Terbaru","Latest period")}
             </Badge>
           ) : null}
           <Text fontSize="xs" fontWeight="semibold">
@@ -393,7 +454,9 @@ const SettingsPage: React.FC = () => {
               : "-"}
           </Text>
           <Text fontSize="xs" color={mutedTextColor}>
-            {item.description}
+            {/^Period closing from \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}$/.test(item.description)
+              ? localText("Tutup buku", "Period closing")
+              : item.description}
           </Text>
         </HStack>
         {item.can_reopen ? (
@@ -409,27 +472,27 @@ const SettingsPage: React.FC = () => {
               setShowReopenDialog(true);
             }}
           >
-            Buka Kembali
+            {localText("Buka Kembali","Reopen")}
           </Button>
         ) : null}
       </HStack>
       <HStack spacing={4} fontSize="xs" color={mutedTextColor} flexWrap="wrap">
         <Text>
-          Revenue: Rp {(item.total_revenue || 0).toLocaleString("id-ID")}
+          {localText("Pendapatan","Revenue")} · Rp {(item.total_revenue || 0).toLocaleString(locale)}
         </Text>
         <Text>
-          Expense: Rp {(item.total_expense || 0).toLocaleString("id-ID")}
+          {localText("Beban","Expense")} · Rp {(item.total_expense || 0).toLocaleString(locale)}
         </Text>
         <Text
           fontWeight="semibold"
           color={item.net_income >= 0 ? "green.600" : "red.600"}
         >
-          Net: Rp {(item.net_income || 0).toLocaleString("id-ID")}
+          {localText("Laba bersih","Net income")} · Rp {(item.net_income || 0).toLocaleString(locale)}
         </Text>
         <Text>
-          Transaksi: {(item.transaction_count || 0).toLocaleString("id-ID")}
+          {localText("Transaksi","Transactions")} · {(item.transaction_count || 0).toLocaleString(locale)}
         </Text>
-        <Text>Reopen: {(item.reopen_count || 0).toLocaleString("id-ID")}x</Text>
+        <Text>{localText("Dibuka kembali","Reopened")} · {(item.reopen_count || 0).toLocaleString(locale)}x</Text>
       </HStack>
       {item.closed_at || item.snapshot_generated_at ? (
         <HStack
@@ -440,23 +503,23 @@ const SettingsPage: React.FC = () => {
           flexWrap="wrap"
         >
           {item.closed_at ? (
-            <Text>Ditutup: {formatPeriodDateTime(item.closed_at)}</Text>
+            <Text>{localText("Ditutup","Closed")} · {formatPeriodDateTime(item.closed_at)}</Text>
           ) : null}
           {item.closed_by_name ? (
             <Text>
-              Oleh: <strong>{item.closed_by_name}</strong>
+              {localText("Oleh","By")} <strong>{item.closed_by_name}</strong>
             </Text>
           ) : null}
           {item.snapshot_generated_at ? (
             <Text>
-              Snapshot: {formatPeriodDateTime(item.snapshot_generated_at)}
+              {localText("Arsip","Snapshot")} · {formatPeriodDateTime(item.snapshot_generated_at)}
             </Text>
           ) : null}
         </HStack>
       ) : null}
       {item.history_events && item.history_events.length > 0 ? (
         <VStack spacing={1} alignItems="stretch" mt={2}>
-          {item.history_events
+          {historyEvents(item)
             .slice(0, eventLimit)
             .map((event, index) => (
               <Box
@@ -467,7 +530,7 @@ const SettingsPage: React.FC = () => {
               >
                 <HStack justify="space-between" align="start">
                   <Text fontSize="xs" fontWeight="semibold" color={textColor}>
-                    {event.title}
+                    {historyTitles[event.type] || event.title}
                   </Text>
                   {event.at ? (
                     <Text fontSize="2xs" color={mutedTextColor}>
@@ -603,8 +666,8 @@ const SettingsPage: React.FC = () => {
       }
     } catch (err: unknown) {
       toast({
-        title: "Failed to preview closing",
-        description: getApiErrorMessage(err, "Failed to preview closing"),
+        title: language === "id" ? "Pratinjau tutup buku gagal dimuat" : "Failed to preview closing",
+        description: getApiErrorMessage(err, language === "id" ? "Pratinjau tutup buku gagal dimuat" : "Failed to preview closing"),
         status: "error",
         duration: 5000,
         isClosable: true,
@@ -627,9 +690,9 @@ const SettingsPage: React.FC = () => {
       });
       if (response.data.success) {
         toast({
-          title: "Period Closed Successfully!",
+          title: language === "id" ? "Periode berhasil ditutup" : "Period Closed Successfully!",
           description:
-            "All revenue and expense accounts have been reset and transferred to retained earnings",
+            language === "id" ? "Pendapatan dan beban periode ini sudah ditutup ke laba ditahan." : "All revenue and expense accounts have been reset and transferred to retained earnings",
           status: "success",
           duration: 5000,
           isClosable: true,
@@ -649,8 +712,8 @@ const SettingsPage: React.FC = () => {
       }
     } catch (err: unknown) {
       toast({
-        title: "Failed to close period",
-        description: getApiErrorMessage(err, "Failed to close period"),
+        title: language === "id" ? "Periode gagal ditutup" : "Failed to close period",
+        description: getApiErrorMessage(err, language === "id" ? "Periode gagal ditutup" : "Failed to close period"),
         status: "error",
         duration: 5000,
         isClosable: true,
@@ -673,8 +736,9 @@ const SettingsPage: React.FC = () => {
         setSettings(response.data.data);
         setFormData(response.data.data);
         setHasChanges(false);
-        // Sync language from settings
+        // Use the company default only when the browser has no preference.
         if (
+          !localStorage.getItem("preferredLanguage") &&
           response.data.data.language &&
           response.data.data.language !== language
         ) {
@@ -734,7 +798,7 @@ const SettingsPage: React.FC = () => {
         await refreshBranding();
 
         // Update language if changed
-        if (response.data.data.language !== language) {
+        if (response.data.data.language !== settings?.language && response.data.data.language !== language) {
           setLanguage(response.data.data.language);
         }
 
@@ -1148,7 +1212,7 @@ const SettingsPage: React.FC = () => {
 	                            formData?.payment_rounding_threshold ??
 	                            settings?.payment_rounding_threshold ??
 	                            1000
-	                          ).toLocaleString("id-ID")}
+	                          ).toLocaleString(locale)}
 	                        </Badge>
 	                      </HStack>
 	                      <NumberInput
@@ -1656,7 +1720,7 @@ const SettingsPage: React.FC = () => {
                             }}
                             ml={2}
                           >
-                            Buka Kembali
+                            {localText("Buka Kembali","Reopen")}
                           </Button>
                         </Alert>
                       )}
@@ -1666,11 +1730,10 @@ const SettingsPage: React.FC = () => {
                         <AlertIcon />
                         <Box>
                           <AlertTitle fontSize="sm">
-                            Periode Dibuka Kembali
+                            {localText("Periode Dibuka Kembali","Reopened period")}
                           </AlertTitle>
                           <AlertDescription fontSize="xs">
-                            Periode yang terakhir dibuka kembali harus ditutup
-                            lagi dengan rentang tanggal yang sama:{" "}
+                            {localText("Tutup kembali periode dengan rentang tanggal yang sama","Close the reopened period using the same dates")}{" "}
                             {formatClosingRange(
                               normalizeApiDate(
                                 lastClosingInfo.reopened_period_start,
@@ -1690,12 +1753,10 @@ const SettingsPage: React.FC = () => {
                           <AlertIcon />
                           <Box>
                             <AlertTitle fontSize="sm">
-                              Periode Tertutup Belum Efektif
+                              {localText("Periode Tertutup Belum Efektif","Future closing date")}
                             </AlertTitle>
                             <AlertDescription fontSize="xs">
-                              Ada period closing dengan tanggal akhir di masa
-                              depan. Buka kembali periode tersebut terlebih
-                              dahulu sebelum melakukan closing baru.
+                              {localText("Buka kembali periode yang tanggal akhirnya masih di masa depan sebelum menutup periode baru.","Reopen the future-dated period before closing another period.")}
                             </AlertDescription>
                           </Box>
                         </Alert>
@@ -1803,7 +1864,7 @@ const SettingsPage: React.FC = () => {
                             ? "not-allowed"
                             : "text"
                         }
-                        placeholder="Select start date"
+                        placeholder={localText("Pilih tanggal mulai", "Select start date")}
                       />
                       <FormHelperText
                         fontSize="xs"
@@ -1849,7 +1910,7 @@ const SettingsPage: React.FC = () => {
                         {lastClosingInfo?.requires_reclose
                           ? "Tanggal akhir dikunci mengikuti periode yang sebelumnya dibuka kembali."
                           : latestClosableDate
-                            ? `${t("settings.periodClosingLabels.endDateHelper")} Batas maksimal saat ini: ${latestClosableDate}.`
+                            ? `${t("settings.periodClosingLabels.endDateHelper")} ${localText("Batas tanggal", "Latest date")}: ${latestClosableDate}.`
                             : t("settings.periodClosingLabels.endDateHelper")}
                       </FormHelperText>
                     </FormControl>
@@ -1874,7 +1935,7 @@ const SettingsPage: React.FC = () => {
                       <HStack spacing={2}>
                         <Icon as={FiClock} color={mutedTextColor} />
                         <Text fontWeight="semibold" fontSize="sm">
-                          Riwayat Tutup Buku
+                          {localText("Riwayat Tutup Buku","Closing history")}
                         </Text>
                         {closingHistory.length > 0 ? (
                           <Badge colorScheme="blue" variant="subtle">
@@ -1889,7 +1950,7 @@ const SettingsPage: React.FC = () => {
                           onClick={() => setShowClosingHistoryModal(true)}
                           isDisabled={closingHistory.length === 0}
                         >
-                          Lihat Riwayat
+                          {localText("Lihat Riwayat","View history")}
                         </Button>
                         <Button
                           size="xs"
@@ -1897,7 +1958,7 @@ const SettingsPage: React.FC = () => {
                           onClick={fetchClosingHistory}
                           isLoading={loadingHistory}
                         >
-                          Refresh
+                          {localText("Muat ulang","Refresh")}
                         </Button>
                       </HStack>
                     </HStack>
@@ -1906,7 +1967,7 @@ const SettingsPage: React.FC = () => {
                       <HStack justify="center" py={3}>
                         <Spinner size="sm" />
                         <Text fontSize="xs" color={mutedTextColor}>
-                          Loading...
+                          {localText("Memuat...","Loading...")}
                         </Text>
                       </HStack>
                     ) : closingHistory.length === 0 ? (
@@ -1916,7 +1977,7 @@ const SettingsPage: React.FC = () => {
                         textAlign="center"
                         py={2}
                       >
-                        Belum ada riwayat tutup buku
+                        {localText("Belum ada riwayat tutup buku","No closed periods yet")}
                       </Text>
                     ) : (
                       <VStack spacing={2} width="full" alignItems="stretch">
@@ -1924,20 +1985,17 @@ const SettingsPage: React.FC = () => {
                           <AlertIcon />
                           <Box>
                             <AlertTitle fontSize="sm">
-                              Riwayat lengkap dipindah ke modal
+                              {localText("Riwayat lengkap","Full history")}
                             </AlertTitle>
                             <AlertDescription fontSize="xs">
-                              Halaman settings tetap ringkas. Gunakan tombol
-                              {" "}
-                              <strong>Lihat Riwayat</strong> untuk membuka
-                              daftar semua periode yang sudah pernah ditutup.
+                              {localText("Pilih Lihat Riwayat untuk melihat seluruh periode yang telah ditutup.","Select View history to see all closed periods.")}
                             </AlertDescription>
                           </Box>
                         </Alert>
                         {latestClosingHistory ? (
                           <>
                             <Text fontSize="xs" color={mutedTextColor}>
-                              Ringkasan periode terbaru
+                              {localText("Ringkasan periode terbaru","Latest period summary")}
                             </Text>
                             {renderClosingHistoryItem(latestClosingHistory, 2)}
                           </>
@@ -2492,7 +2550,7 @@ const SettingsPage: React.FC = () => {
                         >
                           Rp{" "}
                           {periodClosingPreview.total_revenue.toLocaleString(
-                            "id-ID",
+                            locale,
                           )}
                         </Text>
                       </Box>
@@ -2503,7 +2561,7 @@ const SettingsPage: React.FC = () => {
                         <Text fontSize="lg" fontWeight="bold" color={redColor}>
                           Rp{" "}
                           {periodClosingPreview.total_expense.toLocaleString(
-                            "id-ID",
+                            locale,
                           )}
                         </Text>
                       </Box>
@@ -2514,7 +2572,7 @@ const SettingsPage: React.FC = () => {
                         <Text fontSize="lg" fontWeight="bold" color={blueColor}>
                           Rp{" "}
                           {periodClosingPreview.net_income.toLocaleString(
-                            "id-ID",
+                            locale,
                           )}
                         </Text>
                       </Box>
@@ -2540,7 +2598,7 @@ const SettingsPage: React.FC = () => {
                           </AlertTitle>
                           <AlertDescription fontSize="xs">
                             {periodClosingInfoMessages.map((msg, i: number) => (
-                              <Text key={i}>{msg}</Text>
+                              <Text key={i}>{closingText(msg)}</Text>
                             ))}
                           </AlertDescription>
                         </Box>
@@ -2553,12 +2611,12 @@ const SettingsPage: React.FC = () => {
                         <AlertIcon />
                         <Box>
                           <AlertTitle fontSize="sm">
-                            Alasan Tombol Close Dinonaktifkan
+                            {localText("Alasan periode belum bisa ditutup","Why closing is unavailable")}
                           </AlertTitle>
                           <AlertDescription fontSize="xs">
                             {periodClosingPreview.blocking_messages.map(
                               (msg: string, i: number) => (
-                                <Text key={`blocking-${i}`}>{msg}</Text>
+                                <Text key={`blocking-${i}`}>{closingText(msg)}</Text>
                               ),
                             )}
                           </AlertDescription>
@@ -2587,7 +2645,7 @@ const SettingsPage: React.FC = () => {
                             "settings.periodClosingLabels.featureRetained",
                           )} Rp{" "}
                           {periodClosingPreview.net_income.toLocaleString(
-                            "id-ID",
+                            locale,
                           )}
                           <br />-{" "}
                           {t("settings.periodClosingLabels.featureJournal")}
@@ -2622,14 +2680,14 @@ const SettingsPage: React.FC = () => {
                                   fontWeight="semibold"
                                   mb={1}
                                 >
-                                  {entry.description}
+                                  {closingText(entry.description)}
                                 </Text>
                                 <HStack spacing={2} fontSize="xs">
-                                  <Text>Dr: {entry.debit_account}</Text>
+                                  <Text>{localText("Debit","Debit")} · {closingText(entry.debit_account)}</Text>
                                   <Text>{"->"}</Text>
-                                  <Text>Cr: {entry.credit_account}</Text>
+                                  <Text>{localText("Kredit","Credit")} · {closingText(entry.credit_account)}</Text>
                                   <Text fontWeight="bold">
-                                    Rp {entry.amount.toLocaleString("id-ID")}
+                                    Rp {entry.amount.toLocaleString(locale)}
                                   </Text>
                                 </HStack>
                               </Box>
@@ -2683,7 +2741,7 @@ const SettingsPage: React.FC = () => {
             maxH="88vh"
           >
             <ModalHeader bg={blueColor} color="white">
-              Riwayat Tutup Buku
+              {localText("Riwayat Tutup Buku","Closing history")}
             </ModalHeader>
             <ModalCloseButton color="white" />
             <ModalBody py={6} overflow="hidden">
@@ -2700,7 +2758,7 @@ const SettingsPage: React.FC = () => {
                     onClick={fetchClosingHistory}
                     isLoading={loadingHistory}
                   >
-                    Refresh
+                    {localText("Muat ulang","Refresh")}
                   </Button>
                 </HStack>
 
@@ -2708,12 +2766,12 @@ const SettingsPage: React.FC = () => {
                   <HStack justify="center" py={6}>
                     <Spinner size="sm" />
                     <Text fontSize="sm" color={mutedTextColor}>
-                      Loading history...
+                      {localText("Memuat riwayat...","Loading history...")}
                     </Text>
                   </HStack>
                 ) : closingHistory.length === 0 ? (
                   <Text fontSize="sm" color={mutedTextColor} textAlign="center" py={6}>
-                    Belum ada riwayat tutup buku
+                    {localText("Belum ada riwayat tutup buku","No closed periods yet")}
                   </Text>
                 ) : (
                   <Box
@@ -2732,7 +2790,7 @@ const SettingsPage: React.FC = () => {
             </ModalBody>
             <ModalFooter bg={modalFooterBg} borderTopWidth="1px" borderColor={cardBorderColor}>
               <Button variant="ghost" onClick={() => setShowClosingHistoryModal(false)}>
-                Tutup
+                {localText("Tutup","Close")}
               </Button>
             </ModalFooter>
           </ModalContent>

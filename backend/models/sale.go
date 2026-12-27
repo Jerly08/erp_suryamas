@@ -539,6 +539,9 @@ type SalePaymentSummary struct {
 
 // SalePayment model enhancement
 type SalePayment struct {
+	// Receipt details for display only. Reference remains the settlement link.
+	ReceiptCode           string         `json:"receipt_code,omitempty" gorm:"-"`
+	ReceiptReference      string         `json:"receipt_reference,omitempty" gorm:"-"`
 	ID                    uint           `json:"id" gorm:"primaryKey"`
 	SaleID                uint           `json:"sale_id" gorm:"not null;index"`
 	Amount                float64        `json:"amount" gorm:"type:decimal(15,2);not null"`

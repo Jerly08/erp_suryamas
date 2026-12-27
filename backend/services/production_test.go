@@ -102,6 +102,27 @@ func TestProductionLedger(t *testing.T) {
 		t.Fatal("unposted journals", n)
 	}
 
+	// Reverse partial receipts and issues in LIFO order, then restore the fixture.
+	must(tx.SavePoint("before_undo").Error)
+	if apply("reverse", 6) == nil {
+		t.Fatal("missing reason")
+	}
+	r.Note = "Cost correction"
+	must(apply("reverse", 6))
+	if apply("reverse", 6) == nil {
+		t.Fatal("duplicate reversal")
+	}
+	must(apply("reverse", 7))
+	must(apply("reverse", 8))
+	must(apply("reverse", 9))
+	must(tx.First(&m, 901).Error)
+	must(tx.First(&p, 902).Error)
+	must(tx.First(&o, id).Error)
+	if m.Stock != 2500 || m.ReservedProduction != 2500 || p.Stock != 0 || o.Status != "RESERVED" || !o.WIP().IsZero() {
+		t.Fatal("incorrect reversal", m.Stock, m.ReservedProduction, p.Stock, o.Status, o.WIP())
+	}
+	must(tx.RollbackTo("before_undo").Error)
+	must(tx.First(&p, 902).Error)
 	// Verify invoice COGS and credit note restoration against the original ledger.
 	must(tx.Exec(`INSERT INTO accounts(code,name,type,is_header,is_active) VALUES('1102-001','Piutang Usaha','ASSET',false,true),('4101-001','Sales','REVENUE',false,true),('5101','HPP','EXPENSE',false,true),('2103-009','Clearing','LIABILITY',false,true);
  INSERT INTO settings(company_name,company_type) VALUES ('QA','TRADING');

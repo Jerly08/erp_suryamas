@@ -405,7 +405,7 @@ const SaleDetailPage: React.FC = () => {
                   colorScheme={getStatusColor(displayStatus)}
                   variant="subtle"
                 >
-                  {salesService.getStatusLabel(displayStatus)}
+                  {t(`sales.statuses.${displayStatus.toLowerCase()}`)}
                 </Badge>
               </HStack>
             </VStack>
@@ -518,7 +518,7 @@ const SaleDetailPage: React.FC = () => {
               {sale.type==="INVOICE" && <Badge colorScheme={getStatusColor(displayStatus)}>{t("sales.statuses."+displayStatus.toLowerCase())}</Badge>}
             </Flex>
             {sale.sale_payments?.map(payment=><Text key={payment.id} mt={2} fontSize="sm">
-              {idLocale?"Pembayaran":"Payment"} · {salesService.formatDate(payment.payment_date || payment.date)} · {payment.reference} · {salesService.formatCurrency(payment.amount)} · {payment.status==="COMPLETED"?(idLocale?"Diterima":"Received"):payment.status}
+              {idLocale?"Pembayaran":"Payment"} · {salesService.formatDate(payment.payment_date || payment.date)} · {salesService.paymentReference(payment)} · {salesService.formatCurrency(payment.amount)} · {payment.status==="COMPLETED"?(idLocale?"Diterima":"Received"):payment.status}
             </Text>)}
             {sale.sale_returns?.map(note=><Text key={note.id} mt={2} fontSize="sm">
               {idLocale?"Nota kredit":"Credit note"} · {note.credit_note_number || note.return_number} · {salesService.formatCurrency(note.total_amount)} · {note.status}

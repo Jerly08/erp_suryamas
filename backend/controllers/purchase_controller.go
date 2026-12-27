@@ -1995,46 +1995,11 @@ func (pc *PurchaseController) CreatePurchasePayment(c *gin.Context) {
 	// Calling CreatePurchasePaymentJournal here would create a SECOND balance update = double deduction!
 	log.Printf("✅ Journal entries and COA balance already handled by CreatePayablePayment")
 
-	// CRITICAL FIX: Update purchase payment amounts after successful payment
-	log.Printf("🔄 Updating purchase payment amounts for purchase %d...", purchaseID)
-
-	// Calculate new paid and outstanding amounts
+	// The payment service already applied the allocation under a row lock.
+	// Do not overwrite supplier credits with an older copy of the PO.
 	newPaidAmount := roundMoney2(purchase.PaidAmount + requestedAmount)
-	newOutstandingAmount := roundMoney2(purchase.TotalAmount - newPaidAmount)
-
-	// DO NOT change status to PAID automatically when payment is made
-	// The purchase should remain APPROVED to allow receipt creation
-	// Only change to COMPLETED when both payment AND receipt are complete
+	newOutstandingAmount := roundMoney2(purchase.OutstandingAmount - requestedAmount)
 	newStatus := purchase.Status
-	if math.Abs(newOutstandingAmount) <= 0.005 {
-		newOutstandingAmount = 0
-	}
-	if newOutstandingAmount < 0 {
-		newOutstandingAmount = 0 // Ensure it doesn't go negative
-	}
-	// Status remains APPROVED - will be changed to COMPLETED only when receipt is created
-
-	log.Printf("📊 Payment amounts: Paid %.2f → %.2f, Outstanding %.2f → %.2f, Status %s → %s",
-		purchase.PaidAmount, newPaidAmount, purchase.OutstandingAmount, newOutstandingAmount, purchase.Status, newStatus)
-
-	// Update purchase in database
-	err = pc.purchaseService.UpdatePurchasePaymentAmounts(uint(purchaseID), newPaidAmount, newOutstandingAmount, newStatus)
-	if err != nil {
-		log.Printf("❌ Critical error: Failed to update purchase payment amounts: %v", err)
-		// Payment was created successfully, but purchase amounts weren't updated
-		c.JSON(http.StatusCreated, gin.H{
-			"success":       true,
-			"payment":       payment,
-			"warning":       "Payment created but purchase amounts could not be updated",
-			"error_details": err.Error(),
-			"status":        "partial_success",
-			"message":       "Payment recorded but purchase status may not reflect the payment. Please refresh the page.",
-		})
-		return
-	}
-
-	log.Printf("✅ Purchase payment amounts updated successfully")
-
 	// Return response with both payment info and updated purchase status
 	updatedPurchase, err := pc.purchaseService.GetPurchaseByID(uint(purchaseID))
 	if err != nil {

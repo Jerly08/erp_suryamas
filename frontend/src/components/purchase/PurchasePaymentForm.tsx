@@ -731,6 +731,9 @@ const PurchasePaymentForm: React.FC<PurchasePaymentFormProps> = ({
 
   // Use fresh purchase data if available, fallback to prop
   const currentPurchase = freshPurchase || purchase;
+  const adjustedAmount = currentPurchase?.outstanding_amount == null ? 0 : roundPaymentAmount(
+    (currentPurchase.total_amount || 0) - currentPurchase.outstanding_amount - (currentPurchase.paid_amount || 0)
+  );
   const openPaymentTerms = getOpenPaymentTerms(currentPurchase);
   const selectedPaymentTerm = getSelectedTerm(currentPurchase);
   const paymentProofRequired = requiresPaymentProof(formData.payment_method);
@@ -813,6 +816,11 @@ const PurchasePaymentForm: React.FC<PurchasePaymentFormProps> = ({
                       </Text>
                     </Box>
                   </HStack>
+                  {adjustedAmount > 0 && (
+                    <Text fontSize="sm" color={mutedTextColor} mt={2}>
+                      {language === 'id' ? 'Pengurangan utang dari retur atau penyesuaian' : 'Returns or adjustments applied'} · {formatCurrency(adjustedAmount)}
+                    </Text>
+                  )}
                   {currentPurchase?.outstanding_amount === 0 && (
                     <Alert status="success" mt={3}>
                       <AlertIcon />
@@ -824,7 +832,7 @@ const PurchasePaymentForm: React.FC<PurchasePaymentFormProps> = ({
                 <Alert status="info" bg={infoAlertBg} borderWidth="1px" borderColor={infoAlertBorder}>
                   <AlertIcon />
                   <Text fontSize="sm" color={textColor}>
-                    {t('purchases.payment.paymentSuccessDesc')}
+                    {language === 'id' ? 'Periksa sisa utang dan rekening sebelum menyimpan pembayaran.' : 'Check the outstanding balance and account before saving the payment.'}
                     {loading && (
                       <><br />{t('purchases.payment.processingIndicator')} <strong>{t('purchases.payment.processing')}</strong></>
                     )}

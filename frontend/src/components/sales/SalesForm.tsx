@@ -397,7 +397,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
   sale,
   initialData,
 }) => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [customers, setCustomers] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
@@ -2191,11 +2191,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
 
         console.log("Sending updateData:", updateData);
         await salesService.updateSale(sale.id, updateData);
-        ErrorHandler.handleSuccess(
-          t("sales.messages.saleUpdated"),
-          toast,
-          "update sale",
-        );
+        toast({ title: t("common.success"), description: t("sales.messages.saleUpdated"), status: "success" });
       } else {
         // Create new sale
         const createData: SaleCreateRequest = {
@@ -2270,11 +2266,7 @@ const SalesForm: React.FC<SalesFormProps> = ({
 
         console.log("Sending createData:", createData);
         await salesService.createSale(createData);
-        ErrorHandler.handleSuccess(
-          t("sales.messages.saleCreated"),
-          toast,
-          "create sale",
-        );
+        toast({ title: t("common.success"), description: t("sales.messages.saleCreated"), status: "success" });
       }
 
       // Clear any validation errors on success
@@ -3085,46 +3077,29 @@ const SalesForm: React.FC<SalesFormProps> = ({
                                   control={control}
                                   name={`items.${index}.quantity`}
                                   rules={{
-                                    required: "Quantity is required",
-                                    min: {
-                                      value: 1,
-                                      message: "Quantity minimal 1",
-                                    },
+                                    required: language === "id" ? "Isi jumlah produk" : "Enter a quantity",
+                                    validate: value =>
+                                      (Number.isSafeInteger(value) && value > 0) ||
+                                      (language === "id" ? "Masukkan bilangan bulat minimal 1" : "Enter a positive whole number"),
                                   }}
                                   render={({ field }) => (
-                                    <NumberInput
+                                    <Input
+                                      {...baseFieldStyles}
+                                      {...field}
                                       size="sm"
+                                      type="number"
+                                      inputMode="numeric"
                                       min={1}
+                                      step={1}
                                       isDisabled={isInvoiced}
-                                      value={field.value ?? 1}
-                                      onChange={(
-                                        valueString,
-                                        valueAsNumber,
-                                      ) => {
-                                        const parsedValue =
-                                          valueString === ""
-                                            ? ""
-                                            : Number.isFinite(valueAsNumber)
-                                              ? Math.max(
-                                                  1,
-                                                  Math.floor(valueAsNumber),
-                                                )
-                                              : 1;
-                                        field.onChange(parsedValue);
+                                      value={field.value ?? ""}
+                                      onFocus={event => event.currentTarget.select()}
+                                      onChange={event => {
+                                        const { value, valueAsNumber } = event.currentTarget;
+                                        field.onChange(value === "" ? "" : valueAsNumber);
                                         clearErrors(`items.${index}.quantity`);
                                       }}
-                                    >
-                                      <NumberInputField
-                                        {...baseFieldStyles}
-                                        name={field.name}
-                                        ref={field.ref}
-                                        onBlur={field.onBlur}
-                                      />
-                                      <NumberInputStepper>
-                                        <NumberIncrementStepper />
-                                        <NumberDecrementStepper />
-                                      </NumberInputStepper>
-                                    </NumberInput>
+                                    />
                                   )}
                                 />
                                 <FormErrorMessage fontSize="xs">

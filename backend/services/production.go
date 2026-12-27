@@ -135,7 +135,7 @@ func ProcessProduction(tx *gorm.DB, id uint, action string, r models.ProductionR
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Lines").First(&o, id).Error; err != nil {
 		return err
 	}
-	if r.Version != o.Version || o.Status == "CANCELLED" || o.Status == "COMPLETED" {
+	if r.Version != o.Version || o.Status == "CANCELLED" || (o.Status == "COMPLETED" && action != "reverse") {
 		return fmt.Errorf("status berubah atau produksi sudah ditutup")
 	}
 	date, err := productionDate(tx, r.Date)
@@ -159,6 +159,14 @@ func ProcessProduction(tx *gorm.DB, id uint, action string, r models.ProductionR
 		return fmt.Errorf("produk tujuan tidak aktif")
 	}
 	e := models.ProductionEvent{OrderID: id, Action: action, ActorID: user, Date: date, Note: strings.TrimSpace(r.Note)}
+	if action == "reverse" {
+		if err := reverseProduction(tx, &o, &e, products); err != nil {
+			return err
+		}
+		o.Version++
+		o.LastDate = date
+		return tx.Omit(clause.Associations).Save(&o).Error
+	}
 	if action == "issue" || action == "receive" {
 		e.Quantity = r.Quantity
 	}

@@ -1,3 +1,4 @@
+import { useTranslation } from '@/hooks/useTranslation';
 import React, { useState, useEffect } from 'react';
 import {
     Modal,
@@ -47,26 +48,28 @@ import { BOM } from '@/types/bom';
 import SearchableSelect from '@/components/common/SearchableSelect';
 import UseComponentTemplateModal from './UseComponentTemplateModal';
 
-const bomItemSchema = z.object({
-    component_product_id: z.number().min(1, 'Product is required'),
-    category_str: z.string().min(1, 'Category is required'),
-    base_quantity: z.number().min(0, 'Quantity must be >= 0'),
-    base_unit: z.string().min(1, 'Unit is required'),
-    notes: z.string().optional(),
-    unit_price: z.number().min(0, 'Price must be >= 0'),
-    requirement_quantity: z.number().min(0.01, 'Req qty must be > 0'),
-});
+function createSchema(t: ReturnType<typeof useTranslation>['t']) {
+    const bomItemSchema = z.object({
+        component_product_id: z.number().min(1, t('bom.productRequired')),
+        category_str: z.string().min(1, t('bom.categoryRequired')),
+        base_quantity: z.number().min(0, t('bom.qtyMin')),
+        base_unit: z.string().min(1, t('bom.unitRequired')),
+        notes: z.string().optional(),
+        unit_price: z.number().min(0, t('bom.priceMin')),
+        requirement_quantity: z.number().min(0.01, t('bom.reqMin')),
+    });
 
-const formSchema = z.object({
-    code: z.string().min(1, 'Code is required'),
-    name: z.string().min(1, 'Name is required'),
-    description: z.string().optional(),
-    target_product_id: z.number().min(1, 'Target product is required'),
-    target_quantity: z.number().min(1, 'Quantity must be at least 1'),
-    items: z.array(bomItemSchema).min(1, 'At least one component is required'),
-});
+    return z.object({
+        code: z.string().min(1, t('bom.codeRequired')),
+        name: z.string().min(1, t('bom.nameRequired')),
+        description: z.string().optional(),
+        target_product_id: z.number().min(1, t('bom.targetRequired')),
+        target_quantity: z.number().min(1, t('bom.targetMin')),
+        items: z.array(bomItemSchema).min(1, t('bom.itemRequired')),
+    });
+}
 
-type FormData = z.infer<typeof formSchema>;
+type FormData = z.infer<ReturnType<typeof createSchema>>;
 
 interface BOMFormModalProps {
     isOpen: boolean;
@@ -78,6 +81,7 @@ interface BOMFormModalProps {
 
 // --- View-Only Modal Content ---
 const BOMViewContent: React.FC<{ bom: BOM }> = ({ bom }) => {
+    const { t } = useTranslation();
     const formatCurrency = (val: number) =>
         new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR' }).format(val);
     const panelBg = useColorModeValue('gray.50', 'whiteAlpha.100');
@@ -96,28 +100,28 @@ const BOMViewContent: React.FC<{ bom: BOM }> = ({ bom }) => {
         <VStack spacing={5} align="stretch">
             {/* Header Box */}
             <Box p={4} borderWidth="1px" borderRadius="md" bg={panelBg} borderColor={borderColor}>
-                <Heading size="sm" mb={4} color={headingColor}>Header Information</Heading>
+                <Heading size="sm" mb={4} color={headingColor}>{t('bom.header')}</Heading>
                 <SimpleGrid columns={2} spacing={4} mb={4}>
                     <Box>
-                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>BOM CODE</Text>
+                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>{t('bom.bomCode')}</Text>
                         <Text fontWeight="bold" fontSize="md" color={textColor}>{bom.code}</Text>
                     </Box>
                     <Box>
-                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>BOM NAME</Text>
+                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>{t('bom.bomName')}</Text>
                         <Text fontWeight="bold" fontSize="md" color={textColor}>{bom.name}</Text>
                     </Box>
                     <Box>
-                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>TARGET ASSEMBLY PRODUCT</Text>
-                        <Text fontSize="md" color={textColor}>{bom.target_product?.name || `Product ID: ${bom.target_product_id}`}</Text>
+                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>{t('bom.assembly')}</Text>
+                        <Text fontSize="md" color={textColor}>{bom.target_product?.name || `${t('bom.productId')} ${bom.target_product_id}`}</Text>
                     </Box>
                     <Box>
-                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>TARGET QUANTITY</Text>
+                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>{t('bom.quantity')}</Text>
                         <Text fontSize="md" color={textColor}>{bom.target_quantity}</Text>
                     </Box>
                 </SimpleGrid>
                 {bom.description && (
                     <Box>
-                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>DESCRIPTION / NOTES</Text>
+                        <Text fontSize="xs" color={labelColor} fontWeight="semibold" mb={1}>{t('bom.description')}</Text>
                         <Text fontSize="sm" color={textColor} whiteSpace="pre-wrap">{bom.description}</Text>
                     </Box>
                 )}
@@ -128,9 +132,9 @@ const BOMViewContent: React.FC<{ bom: BOM }> = ({ bom }) => {
             {/* Components Table */}
             <Box>
                 <Flex justify="space-between" align="center" mb={3}>
-                    <Heading size="sm" color={headingColor}>Components (Base Cost Calculator)</Heading>
+                    <Heading size="sm" color={headingColor}>{t('bom.materials')}</Heading>
                     <Badge colorScheme="purple" variant="subtle" fontSize="sm" px={3} py={1} borderRadius="full">
-                        {bom.items?.length || 0} Components
+                        {bom.items?.length || 0} {t('bom.components')}
                     </Badge>
                 </Flex>
 
@@ -138,13 +142,13 @@ const BOMViewContent: React.FC<{ bom: BOM }> = ({ bom }) => {
                     <Table size="sm" variant="simple">
                         <Thead bg={tableHeadBg}>
                             <Tr>
-                                <Th minW="160px">Material</Th>
-                                <Th minW="110px">Category</Th>
-                                <Th minW="110px">Qty / Unit</Th>
-                                <Th minW="100px">Notes</Th>
-                                <Th minW="70px" isNumeric>Req Qty</Th>
-                                <Th minW="120px" isNumeric>Unit Price</Th>
-                                <Th minW="120px" isNumeric>Total Cost</Th>
+                                <Th minW="160px">{t('bom.material')}</Th>
+                                <Th minW="110px">{t('bom.category')}</Th>
+                                <Th minW="110px">{t('bom.stock')}</Th>
+                                <Th minW="100px">{t('bom.notes')}</Th>
+                                <Th minW="70px" isNumeric>{t('bom.required')}</Th>
+                                <Th minW="120px" isNumeric>{t('bom.price')}</Th>
+                                <Th minW="120px" isNumeric>{t('bom.cost')}</Th>
                             </Tr>
                         </Thead>
                         <Tbody>
@@ -157,7 +161,7 @@ const BOMViewContent: React.FC<{ bom: BOM }> = ({ bom }) => {
                                                 <Text fontWeight="medium" fontSize="sm">
                                                     {item.component_product?.name || item.component_product?.code
                                                         ? `${item.component_product.code ? item.component_product.code + ' - ' : ''}${item.component_product.name}`
-                                                        : `Product ID: ${item.component_product_id}`}
+                                                        : `${t('bom.productId')} ${item.component_product_id}`}
                                                 </Text>
                                             </Td>
                                             <Td>
@@ -184,7 +188,7 @@ const BOMViewContent: React.FC<{ bom: BOM }> = ({ bom }) => {
                             ) : (
                                 <Tr>
                                     <Td colSpan={8} textAlign="center" py={4} color={labelColor}>
-                                        No components found.
+                                        {t('bom.none')}
                                     </Td>
                                 </Tr>
                             )}
@@ -192,7 +196,7 @@ const BOMViewContent: React.FC<{ bom: BOM }> = ({ bom }) => {
                         <Tfoot>
                             <Tr bg={footerBg}>
                                 <Td colSpan={6} textAlign="right" fontWeight="bold" fontSize="sm" color={headingColor} borderTop="1px" borderColor={footerBorderColor}>
-                                    Total Unit Cost:
+                                    {t('bom.total')}
                                 </Td>
                                 <Td isNumeric fontWeight="bold" fontSize="md" color={costColor} borderTop="1px" borderColor={footerBorderColor}>
                                     {formatCurrency(bom.total_cost || 0)}
@@ -214,6 +218,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
     existingBOM,
     isViewOnly = false,
 }) => {
+    const { t } = useTranslation();
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [products, setProducts] = useState<Product[]>([]);
     const [saveAsTemplate, setSaveAsTemplate] = useState(false);
@@ -254,7 +259,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
         setValue,
         formState: { errors },
     } = useForm<FormData>({
-        resolver: zodResolver(formSchema),
+        resolver: zodResolver(createSchema(t)),
         defaultValues: {
             code: '',
             name: '',
@@ -398,7 +403,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                 requirement_quantity: item.requirement_quantity,
             });
         }
-        toast({ title: `${templateItems.length} komponen dimuat dari template`, status: 'info', isClosable: true });
+        toast({ title: t('bom.loaded', { count: templateItems.length }), status: 'info', isClosable: true });
     };
 
     const onSubmit = async (data: FormData) => {
@@ -414,10 +419,10 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
         try {
             if (existingBOM) {
                 await bomService.updateBOM(existingBOM.id, payload);
-                toast({ title: 'BOM updated successfully', status: 'success', isClosable: true });
+                toast({ title: t('bom.updated'), status: 'success', isClosable: true });
             } else {
                 await bomService.createBOM(payload);
-                toast({ title: 'BOM created successfully', status: 'success', isClosable: true });
+                toast({ title: t('bom.created'), status: 'success', isClosable: true });
             }
 
             // Save as template if checkbox is checked
@@ -447,20 +452,20 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                     }
 
                     toast({
-                        title: 'Component template tersimpan',
+                        title: t('bom.templateSaved'),
                         description: resolvedTemplateName,
                         status: 'success',
                         isClosable: true
                     });
                 } catch (tplError: any) {
-                    toast({ title: 'Template gagal disimpan', description: tplError.message, status: 'warning', isClosable: true });
+                    toast({ title: t('bom.templateError'), description: tplError.message, status: 'warning', isClosable: true });
                 }
             }
 
             onSuccess();
             onClose();
         } catch (error: any) {
-            toast({ title: 'Failed to save BOM', description: error.message, status: 'error', isClosable: true });
+            toast({ title: t('bom.saveError'), description: error.message, status: 'error', isClosable: true });
         } finally {
             setIsSubmitting(false);
         }
@@ -489,7 +494,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                     <>
                         <ModalHeader borderBottomWidth="1px" borderColor={sectionBorderColor} color={textColor}>
                             <HStack spacing={3}>
-                                <Text>View BOM Template</Text>
+                                <Text>{t('bom.detail')}</Text>
                                 <Badge colorScheme="gray" variant="outline">{existingBOM.code}</Badge>
                             </HStack>
                         </ModalHeader>
@@ -499,7 +504,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                         </ModalBody>
                         <ModalFooter borderTopWidth="1px" borderColor={sectionBorderColor} bg={footerBg}>
                             <Button colorScheme="blue" variant="ghost" onClick={onClose}>
-                                Close
+                                {t('bom.close')}
                             </Button>
                         </ModalFooter>
                     </>
@@ -510,31 +515,31 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                         style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}
                     >
                         <ModalHeader color={textColor}>
-                            {existingBOM ? 'Edit BOM Template' : 'Create New BOM Template'}
+                            {existingBOM ? t('bom.editBom') : t('bom.create')}
                         </ModalHeader>
                         <ModalCloseButton />
 
                         <ModalBody pb={4} overflowY="auto" flex="1" minH="0">
                             <VStack spacing={6} align="stretch">
                                 <Box p={4} borderWidth="1px" borderRadius="md" bg={panelBg} borderColor={sectionBorderColor}>
-                                    <Heading size="sm" mb={4} color={textColor}>Header Information</Heading>
+                                    <Heading size="sm" mb={4} color={textColor}>{t('bom.header')}</Heading>
                                     <HStack spacing={4} align="flex-start" mb={4}>
                                         <FormControl isInvalid={!!errors.code} isRequired>
-                                            <FormLabel color={labelColor}>BOM Code</FormLabel>
-                                            <Input {...register('code')} placeholder="e.g. BOM-001" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                            <FormLabel color={labelColor}>{t('bom.bomCode')}</FormLabel>
+                                            <Input {...register('code')} placeholder={t('bom.codeHint')} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                             <FormErrorMessage>{errors.code?.message}</FormErrorMessage>
                                         </FormControl>
 
                                         <FormControl isInvalid={!!errors.name} isRequired>
-                                            <FormLabel color={labelColor}>BOM Name</FormLabel>
-                                            <Input {...register('name')} placeholder="e.g. Lapangan Padel Standard" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                            <FormLabel color={labelColor}>{t('bom.bomName')}</FormLabel>
+                                            <Input {...register('name')} placeholder={t('bom.nameHint')} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                             <FormErrorMessage>{errors.name?.message}</FormErrorMessage>
                                         </FormControl>
                                     </HStack>
 
                                     <HStack spacing={4} align="flex-start" mb={4}>
                                         <FormControl isInvalid={!!errors.target_product_id} isRequired flex={2}>
-                                            <FormLabel color={labelColor}>Target Assembly Product</FormLabel>
+                                            <FormLabel color={labelColor}>{t('bom.assembly')}</FormLabel>
                                             <Controller
                                                 control={control}
                                                 name="target_product_id"
@@ -556,7 +561,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                             options={filteredTargetOptions}
                                                             value={field.value ? field.value.toString() : ''}
                                                             onChange={(val) => field.onChange(typeof val === 'string' ? parseInt(val) : val)}
-                                                            placeholder="Search product..."
+                                                            placeholder={t('bom.searchProduct')}
                                                         />
                                                     );
                                                 }}
@@ -565,7 +570,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                         </FormControl>
 
                                         <FormControl isInvalid={!!errors.target_quantity} isRequired flex={1}>
-                                            <FormLabel color={labelColor}>Target Qty</FormLabel>
+                                            <FormLabel color={labelColor}>{t('bom.quantity')}</FormLabel>
                                             <Controller
                                                 control={control}
                                                 name="target_quantity"
@@ -585,7 +590,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                     </HStack>
 
                                     <FormControl isInvalid={!!errors.description}>
-                                        <FormLabel color={labelColor}>Description / Notes</FormLabel>
+                                        <FormLabel color={labelColor}>{t('bom.description')}</FormLabel>
                                         <Textarea {...register('description')} rows={2} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                     </FormControl>
                                 </Box>
@@ -594,7 +599,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
 
                                 <Box>
                                     <Flex justify="space-between" align="center" mb={4}>
-                                        <Heading size="sm" color={textColor}>Components (Base Cost Calculator)</Heading>
+                                        <Heading size="sm" color={textColor}>{t('bom.materials')}</Heading>
                                         <HStack spacing={2}>
                                             <Button
                                                 leftIcon={<FiClipboard />}
@@ -603,7 +608,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                 variant="outline"
                                                 onClick={() => setUseTemplateOpen(true)}
                                             >
-                                                Use Template
+                                                {t('bom.useTemplate')}
                                             </Button>
                                             <Button
                                                 leftIcon={<FiPlus />}
@@ -620,7 +625,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                     requirement_quantity: 1,
                                                 })}
                                             >
-                                                Add Component
+                                                {t('bom.addComponent')}
                                             </Button>
                                         </HStack>
                                     </Flex>
@@ -629,13 +634,13 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                         <Table size="sm" variant="simple">
                                             <Thead bg={tableHeadBg} position="sticky" top={0} zIndex={1}>
                                                 <Tr>
-                                                    <Th minW="160px">Material</Th>
-                                                    <Th minW="110px">Category</Th>
-                                                    <Th minW="120px">Stok / Unit</Th>
-                                                    <Th minW="100px">Notes</Th>
-                                                    <Th minW="70px" isNumeric>Req Qty</Th>
-                                                    <Th minW="120px" isNumeric>Unit Price</Th>
-                                                    <Th minW="120px" isNumeric>Total Cost</Th>
+                                                    <Th minW="160px">{t('bom.material')}</Th>
+                                                    <Th minW="110px">{t('bom.category')}</Th>
+                                                    <Th minW="120px">{t('bom.stock')}</Th>
+                                                    <Th minW="100px">{t('bom.notes')}</Th>
+                                                    <Th minW="70px" isNumeric>{t('bom.required')}</Th>
+                                                    <Th minW="120px" isNumeric>{t('bom.price')}</Th>
+                                                    <Th minW="120px" isNumeric>{t('bom.cost')}</Th>
                                                     <Th w="40px"></Th>
                                                 </Tr>
                                             </Thead>
@@ -659,7 +664,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                                                 selectField.onChange(typeof val === 'string' ? parseInt(val) : val);
                                                                                 handleProductSelect(index, val);
                                                                             }}
-                                                                            placeholder="Select material..."
+                                                                            placeholder={t('bom.select')}
                                                                             size="sm"
                                                                         />
                                                                     )}
@@ -667,7 +672,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                             </Td>
                                                             <Td>
                                                                 <FormControl isInvalid={!!errors.items?.[index]?.category_str}>
-                                                                    <Input size="sm" {...register(`items.${index}.category_str`)} placeholder="e.g. Modul LED" bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                                                    <Input size="sm" {...register(`items.${index}.category_str`)} placeholder={t('bom.categoryHint')} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                                                     <FormErrorMessage>{errors.items?.[index]?.category_str?.message}</FormErrorMessage>
                                                                 </FormControl>
                                                             </Td>
@@ -689,7 +694,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                                 </HStack>
                                                             </Td>
                                                             <Td>
-                                                                <Input size="sm" {...register(`items.${index}.notes`)} placeholder="Keterangan..." bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
+                                                                <Input size="sm" {...register(`items.${index}.notes`)} placeholder={t('bom.noteHint')} bg={inputBg} color={textColor} borderColor={inputBorderColor} _hover={{ borderColor: hoverBorderColor }} _focusVisible={{ borderColor: 'blue.400', boxShadow: '0 0 0 1px var(--chakra-colors-blue-400)' }} />
                                                             </Td>
                                                             <Td isNumeric>
                                                                 <Controller
@@ -728,7 +733,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                             </Td>
                                                             <Td>
                                                                 <IconButton
-                                                                    aria-label="Remove item"
+                                                                    aria-label={t('bom.remove')}
                                                                     icon={<FiTrash2 />}
                                                                     size="sm"
                                                                     colorScheme="red"
@@ -742,7 +747,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                 {fields.length === 0 && (
                                                     <Tr>
                                                         <Td colSpan={8} textAlign="center" py={4} color={labelColor}>
-                                                            No components added. Click &quot;Add Component&quot; to start building the BOM.
+                                                            {t('bom.noComponents')}
                                                         </Td>
                                                     </Tr>
                                                 )}
@@ -757,7 +762,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                             <Tfoot position="sticky" bottom={0} zIndex={1}>
                                                 <Tr bg={totalFooterBg}>
                                                     <Td colSpan={6} textAlign="right" fontWeight="bold" fontSize="sm" color={textColor} borderTop="2px" borderColor={totalFooterBorderColor}>
-                                                        Total Unit Cost (per 1 unit):
+                                                        {t('bom.total')}
                                                     </Td>
                                                     <Td isNumeric fontWeight="bold" fontSize="md" color={totalTextColor} borderTop="2px" borderColor={totalFooterBorderColor}>
                                                         {new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR' }).format(calculateTotal())}
@@ -767,7 +772,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                 {watchedTargetQty > 1 && (
                                                     <Tr bg={batchFooterBg}>
                                                         <Td colSpan={6} textAlign="right" fontWeight="bold" fontSize="sm" color={batchTextColor} borderTop="1px" borderColor={batchFooterBorderColor}>
-                                                            Total Batch Cost (× {watchedTargetQty} units):
+                                                            {t('bom.batch', { qty: watchedTargetQty })}
                                                         </Td>
                                                         <Td isNumeric fontWeight="bold" fontSize="md" color={batchTextColor} borderTop="1px" borderColor={batchFooterBorderColor}>
                                                             {new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR' }).format(calculateBatchTotal())}
@@ -797,7 +802,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                                 }}
                                             >
                                                 <Text fontSize="sm" fontWeight="medium" color={checkboxLabelColor}>
-                                                    Save components as template
+                                                    {t('bom.saveTemplate')}
                                                 </Text>
                                             </Checkbox>
                                         </Flex>
@@ -805,7 +810,7 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
                                             <Box mt={2}>
                                                 <Input
                                                     size="sm"
-                                                    placeholder="Nama template, e.g. Paket Lapangan Padel Standard"
+                                                    placeholder={t('bom.templateHint')}
                                                     value={templateName}
                                                     onChange={(e) => setTemplateName(e.target.value)}
                                                     bg={inputBg}
@@ -830,14 +835,14 @@ const BOMFormModal: React.FC<BOMFormModalProps> = ({
 
                         <ModalFooter borderTopWidth="1px" borderColor={sectionBorderColor} bg={footerBg}>
                             <Button variant="ghost" mr={3} onClick={onClose} isDisabled={isSubmitting}>
-                                Cancel
+                                {t('bom.cancel')}
                             </Button>
                             <Button
                                 colorScheme="blue"
                                 type="submit"
                                 isLoading={isSubmitting}
                             >
-                                Save BOM Template
+                                {t('bom.save')}
                             </Button>
                         </ModalFooter>
                     </form>

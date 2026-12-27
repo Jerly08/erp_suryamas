@@ -595,8 +595,8 @@ const SalesPageContent: React.FC = () => {
         (sale.status !== "DRAFT" || sale.type === "INVOICE")
       ) {
         toast({
-          title: "Document cannot be confirmed",
-          description: "Only draft quotations and sales orders can be confirmed.",
+          title: (idLocale ? "Dokumen tidak dapat dikonfirmasi" : "Document cannot be confirmed"),
+          description: (idLocale ? "Hanya draf penawaran dan pesanan yang dapat dikonfirmasi." : "Only draft quotations and sales orders can be confirmed."),
           status: "warning",
           duration: 3000,
         });
@@ -615,9 +615,9 @@ const SalesPageContent: React.FC = () => {
         !canPostDirectInvoice
       ) {
         toast({
-          title: "Invoice action is not available",
+          title: (idLocale ? "Tindakan faktur tidak tersedia" : "Invoice action is not available"),
           description:
-            "Only a confirmed sales order can create an invoice, while a draft or confirmed invoice can be posted.",
+            (idLocale ? "Konfirmasi pesanan sebelum membuat faktur. Hanya faktur draf atau terkonfirmasi yang dapat dibukukan." : "Only a confirmed sales order can create an invoice, while a draft or confirmed invoice can be posted."),
           status: "warning",
           duration: 3000,
         });
@@ -629,27 +629,27 @@ const SalesPageContent: React.FC = () => {
           await salesService.confirmSale(sale.id);
           message =
             sale.type === "QUOTATION"
-              ? "Quotation has been confirmed."
-              : "Sales order has been confirmed. Create the invoice when it is ready to be posted.";
+              ? (idLocale ? "Penawaran dikonfirmasi." : "Quotation has been confirmed.")
+              : (idLocale ? "Pesanan penjualan dikonfirmasi. Anda bisa membuat faktur." : "Sales order has been confirmed. Create the invoice when it is ready to be posted.");
           break;
         case "invoice":
           await salesService.createInvoiceFromSale(sale.id);
           message =
             sale.type === "ORDER"
-              ? "Invoice has been created from the sales order. Journal entries have been created."
-              : "Invoice has been posted successfully! Journal entries have been created.";
+              ? (idLocale ? "Faktur dibuat dari pesanan penjualan dan jurnal sudah dibukukan." : "Invoice has been created from the sales order. Journal entries have been created.")
+              : (idLocale ? "Faktur dan jurnal berhasil dibukukan." : "Invoice has been posted successfully! Journal entries have been created.");
           break;
         case "cancel":
           const reason = window.prompt(
-            "Please provide a reason for cancellation:",
+            (idLocale ? "Masukkan alasan pembatalan" : "Please provide a reason for cancellation:"),
           );
           if (!reason) return;
           await salesService.cancelSale(sale.id, reason);
-          message = "Sale has been cancelled";
+          message = (idLocale ? "Penjualan dibatalkan." : "Sale has been cancelled");
           break;
       }
 
-      handleSuccess(message, toast, action + " sale");
+      toast({ title: t("common.success"), description: message, status: "success" });
       loadSales();
       loadSalesSummary();
     } catch (error: any) {
@@ -660,9 +660,9 @@ const SalesPageContent: React.FC = () => {
             : "post the invoice"
           : `${action} the sale`;
       toast({
-        title: `Failed to ${actionLabel}`,
+        title: idLocale ? "Tindakan penjualan gagal" : `Failed to ${actionLabel}`,
         description:
-          error.response?.data?.message || `Please try to ${actionLabel} again.`,
+          error.response?.data?.message || (idLocale ? "Silakan coba lagi." : `Please try to ${actionLabel} again.`),
         status: "error",
         duration: 3000,
       });

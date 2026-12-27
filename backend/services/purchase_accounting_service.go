@@ -9,8 +9,6 @@ import (
 	"math"
 	"strings"
 	"time"
-
-	"gorm.io/gorm"
 )
 
 // Enhanced Accounting Methods for Purchase Module
@@ -477,7 +475,7 @@ func (s *PurchaseService) createPurchaseAccountingEntriesWithLines(purchase *mod
 	journalEntry := &models.JournalEntry{
 		JournalID:       nil,
 		AccountID:       &accountIDs.PrimaryAccountID, // Primary account (inventory or expense)
-		Code:            s.generatePurchaseJournalCode(),
+		Code:            s.generatePurchaseJournalCode(purchase.Date),
 		EntryDate:       purchase.Date,
 		Description:     fmt.Sprintf("Purchase %s - %s", purchase.Code, purchase.Vendor.Name),
 		ReferenceType:   models.JournalRefPurchase,
@@ -620,7 +618,7 @@ func (s *PurchaseService) createPurchaseAccountingEntries(purchase *models.Purch
 	journalEntry := &models.JournalEntry{
 		JournalID:       nil,               // Auto-generated entries don't need a parent journal
 		AccountID:       &primaryAccountID, // Required by database schema
-		Code:            s.generatePurchaseJournalCode(),
+		Code:            s.generatePurchaseJournalCode(purchase.Date),
 		EntryDate:       purchase.Date,
 		Description:     fmt.Sprintf("Purchase %s - %s", purchase.Code, purchase.Vendor.Name),
 		ReferenceType:   models.JournalRefPurchase,
@@ -712,10 +710,14 @@ func (s *PurchaseService) ProcessPurchaseReceipt(purchaseID uint, request models
 		return nil, errors.New("purchase must be approved before receiving goods")
 	}
 
+	number, err := s.generateReceiptNumber(request.ReceivedDate)
+	if err != nil {
+		return nil, err
+	}
 	// Create receipt record
 	receipt := &models.PurchaseReceipt{
 		PurchaseID:    purchaseID,
-		ReceiptNumber: s.generateReceiptNumber(),
+		ReceiptNumber: number,
 		ReceivedDate:  request.ReceivedDate,
 		ReceivedBy:    userID,
 		Status:        models.ReceiptStatusPending,
@@ -816,112 +818,21 @@ func (s *PurchaseService) ProcessPurchaseReceipt(purchaseID uint, request models
 // generatePurchaseCode generates unique purchase code with concurrency control
 // FIXED: Uses database transaction with row-level locking to prevent race conditions
 // NOW: Uses settings for purchase prefix
-func (s *PurchaseService) generatePurchaseCode() (string, error) {
-	// Get settings to use configured prefix
-	settingsService := NewSettingsService(s.db)
-	settings, err := settingsService.GetSettings()
+func (s *PurchaseService) generatePurchaseCode(date time.Time) (string, error) {
+	settings, err := NewSettingsService(s.db).GetSettings()
 	if err != nil {
-		fmt.Printf("❌ Failed to get settings for purchase code generation: %v\n", err)
-		return "", fmt.Errorf("failed to get settings: %v", err)
-	}
-
-	year := time.Now().Year()
-	month := time.Now().Month()
-	fmt.Printf("ℹ Generating purchase code for %04d/%02d with prefix %s\n", year, month, settings.PurchasePrefix)
-
-	var code string
-	fmt.Printf("ℹ Starting database transaction for purchase code generation\n")
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		// Use row-level locking to prevent concurrent access
-		// Lock a dummy row or create a sequence table for purchase codes
-		fmt.Printf("ℹ Acquiring row lock for purchase sequence\n")
-		type PurchaseSequence struct {
-			Year       int `gorm:"primaryKey"`
-			Month      int `gorm:"primaryKey"`
-			LastNumber int `gorm:"default:0"`
-		}
-
-		// Ensure the sequence table exists (this should be in migrations, but adding safety)
-		tx.AutoMigrate(&PurchaseSequence{})
-
-		var sequence PurchaseSequence
-		// Use SELECT FOR UPDATE to lock the row and prevent race conditions
-		result := tx.Set("gorm:query_option", "FOR UPDATE").Where("year = ? AND month = ?", year, month).First(&sequence)
-
-		if result.Error != nil {
-			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-				// Create new sequence record for this year/month
-				fmt.Printf("ℹ Creating new purchase sequence for %04d/%02d\n", year, month)
-				sequence = PurchaseSequence{
-					Year:       year,
-					Month:      int(month),
-					LastNumber: 0,
-				}
-				if err := tx.Create(&sequence).Error; err != nil {
-					fmt.Printf("❌ Failed to create purchase sequence: %v\n", err)
-					return fmt.Errorf("failed to create purchase sequence: %v", err)
-				}
-				fmt.Printf("✅ Purchase sequence created for %04d/%02d\n", year, month)
-			} else {
-				fmt.Printf("❌ Failed to get purchase sequence: %v\n", result.Error)
-				return fmt.Errorf("failed to get purchase sequence: %v", result.Error)
-			}
-		} else {
-			fmt.Printf("✅ Found existing purchase sequence: LastNumber=%d\n", sequence.LastNumber)
-		}
-
-		// Increment the sequence number
-		sequence.LastNumber++
-		fmt.Printf("ℹ Incrementing sequence number to %d\n", sequence.LastNumber)
-
-		// Generate the code using settings prefix
-		code = fmt.Sprintf("%s/%04d/%02d/%04d", settings.PurchasePrefix, year, month, sequence.LastNumber)
-		fmt.Printf("ℹ Generated purchase code: %s\n", code)
-
-		// Double-check that this code doesn't exist in purchases table
-		fmt.Printf("ℹ Verifying code uniqueness\n")
-		var existingCount int64
-		tx.Model(&models.Purchase{}).Where("code = ?", code).Count(&existingCount)
-
-		if existingCount > 0 {
-			// This should not happen with proper locking, but handle it
-			fmt.Printf("❌ Generated code %s already exists (count: %d)\n", code, existingCount)
-			return fmt.Errorf("generated code %s already exists, possible concurrency issue", code)
-		}
-		fmt.Printf("✅ Code uniqueness verified\n")
-
-		// Update the sequence record
-		fmt.Printf("ℹ Saving updated sequence record\n")
-		if err := tx.Save(&sequence).Error; err != nil {
-			fmt.Printf("❌ Failed to update purchase sequence: %v\n", err)
-			return fmt.Errorf("failed to update purchase sequence: %v", err)
-		}
-		fmt.Printf("✅ Purchase sequence updated successfully\n")
-
-		return nil
-	})
-
-	if err != nil {
-		fmt.Printf("❌ Transaction failed for purchase code generation: %v\n", err)
 		return "", err
 	}
-
-	fmt.Printf("✅ Purchase code generated successfully: %s\n", code)
-	return code, nil
+	return nextDocumentCode(s.db, "purchases", "code", settings.PurchasePrefix+"/"+date.In(documentZone).Format("2006/01")+"/")
 }
-
-// generateReceiptNumber generates unique receipt number
-func (s *PurchaseService) generateReceiptNumber() string {
-	year := time.Now().Year()
-	month := time.Now().Month()
-	count, _ := s.purchaseRepo.CountReceiptsByMonth(year, int(month))
-	return fmt.Sprintf("GR/%04d/%02d/%04d", year, month, count+1)
+func (s *PurchaseService) generateReceiptNumber(date time.Time) (string, error) {
+	return nextDocumentCode(s.db, "purchase_receipts", "receipt_number", "GR/"+date.In(documentZone).Format("2006/01")+"/")
 }
 
 // generatePurchaseJournalCode generates unique journal code for purchase
-func (s *PurchaseService) generatePurchaseJournalCode() string {
-	year := time.Now().Year()
-	month := time.Now().Month()
+func (s *PurchaseService) generatePurchaseJournalCode(date time.Time) string {
+	year := date.In(documentZone).Year()
+	month := date.In(documentZone).Month()
 	count, _ := s.purchaseRepo.CountJournalsByMonth(year, int(month))
 
 	// Keep trying to generate a unique code
@@ -951,90 +862,6 @@ func (s *PurchaseService) GetPurchaseSummary(startDate, endDate string) (*models
 func (s *PurchaseService) GetPayablesReport() (*models.PayablesReportResponse, error) {
 	return s.purchaseRepo.GetPayablesReport()
 }
-
-// CreatePurchaseReturn creates a purchase return
-// TODO: Uncomment when PurchaseReturn and PurchaseReturnItem models are created
-/*
-func (s *PurchaseService) CreatePurchaseReturn(purchaseID uint, reason string, items []models.PurchaseReturnItem, userID uint) (*models.PurchaseReturn, error) {
-	purchase, err := s.purchaseRepo.FindByID(purchaseID)
-	if err != nil {
-		return nil, err
-	}
-
-	if purchase.Status != models.PurchaseStatusCompleted {
-		return nil, errors.New("purchase must be completed before creating return")
-	}
-
-	// Calculate return amount
-	totalAmount := 0.0
-	for _, item := range items {
-		purchaseItem, _ := s.purchaseRepo.GetPurchaseItemByID(item.PurchaseItemID)
-		if purchaseItem != nil {
-			totalAmount += float64(item.Quantity) * purchaseItem.UnitPrice
-		}
-	}
-
-	// Create return record
-	purchaseReturn := &models.PurchaseReturn{
-		PurchaseID:    purchaseID,
-		ReturnNumber:  s.generatePurchaseReturnNumber(),
-		Date:          time.Now(),
-		Reason:        reason,
-		TotalAmount:   totalAmount,
-		Status:        models.PurchaseReturnStatusPending,
-		UserID:        userID,
-	}
-
-	createdReturn, err := s.purchaseRepo.CreateReturn(purchaseReturn)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create return items and adjust inventory
-	for _, item := range items {
-		item.PurchaseReturnID = createdReturn.ID
-		err = s.purchaseRepo.CreateReturnItem(&item)
-		if err != nil {
-			return nil, err
-		}
-
-		// Reduce inventory
-		purchaseItem, _ := s.purchaseRepo.GetPurchaseItemByID(item.PurchaseItemID)
-		if purchaseItem != nil && purchaseItem.ProductID != nil && *purchaseItem.ProductID > 0 {
-			product, _ := s.productRepo.FindByID(*purchaseItem.ProductID)
-			if product != nil {
-				product.StockQuantity -= item.Quantity
-				s.productRepo.Update(product)
-			}
-		}
-	}
-
-	// Create reversal journal entries
-	s.createPurchaseReturnJournalEntries(createdReturn, userID)
-
-	return createdReturn, nil
-}
-
-// createPurchaseReturnJournalEntries creates journal entries for purchase return
-func (s *PurchaseService) createPurchaseReturnJournalEntries(purchaseReturn *models.PurchaseReturn, userID uint) error {
-	// This would create the reverse entries of the original purchase
-	// Debit: Accounts Payable
-	// Credit: Inventory/Expense accounts
-	// Credit: PPN Receivable (if applicable)
-
-	// Implementation details would mirror the purchase entries but in reverse
-	return nil
-}
-
-// generatePurchaseReturnNumber generates unique return number
-func (s *PurchaseService) generatePurchaseReturnNumber() string {
-	year := time.Now().Year()
-	month := time.Now().Month()
-	count, _ := s.purchaseRepo.CountReturnsByMonth(year, int(month))
-	return fmt.Sprintf("PR/%04d/%02d/%04d", year, month, count+1)
-}
-
-*/
 
 // PurchaseAccountIDs holds the account IDs needed for purchase journal entries
 type PurchaseAccountIDs struct {

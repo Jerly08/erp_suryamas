@@ -509,7 +509,7 @@ func SetupRoutes(r *gin.Engine, db *gorm.DB, startupService *services.StartupSer
 			productionWrite.POST("/orders/:id/reserve", production.Write("reserve"))
 			productionWrite.POST("/orders/:id/cancel", production.Write("cancel"))
 			productionWrite.POST("/orders/:id/request", permMiddleware.CanCreate("purchase_requests"), production.Write("request"))
-			for _, action := range []string{"issue", "receive"} {
+			for _, action := range []string{"issue", "receive", "reverse"} {
 				productionWrite.POST("/orders/:id/"+action, middleware.RoleRequired("admin", "finance", "finance_manager"), permMiddleware.CanApprove("journal"), production.Write(action))
 			}
 
@@ -970,6 +970,8 @@ func SetupRoutes(r *gin.Engine, db *gorm.DB, startupService *services.StartupSer
 				purchases.POST("/vendors", permMiddleware.CanCreate("purchases"), contactController.CreateVendorForPurchase)
 				purchases.GET("/payment-proofs/:payment_id/download", rbacMgr.RequireAnyPermission("purchases:view", "purchase_requests:view"), purchaseController.DownloadPaymentProof)
 				purchases.GET("/documents/:document_id/download", permMiddleware.CanView("purchases"), purchaseController.DownloadDocument)
+				purchases.GET("/:id/returns", permMiddleware.CanView("purchases"), purchaseController.PurchaseReturns)
+				purchases.POST("/:id/returns", middleware.RoleRequired("admin", "finance", "finance_manager"), permMiddleware.CanView("purchases"), permMiddleware.CanApprove("journal"), purchaseController.ReturnPurchase)
 				purchases.GET("/:id/coa-revisions", permMiddleware.CanView("purchases"), purchaseController.ListPurchaseCOARevisions)
 				purchases.GET("/:id/pre-posting-revisions", permMiddleware.CanView("purchases"), purchaseController.ListPurchasePrePostingRevisions)
 				purchases.GET("/:id", permMiddleware.CanView("purchases"), purchaseController.GetPurchase)

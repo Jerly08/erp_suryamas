@@ -233,14 +233,9 @@ const PPNPaymentModal: React.FC<PPNPaymentModalProps> = ({
 
         console.log('💰 PPN Balance Data:', { masukanData, keluaranData });
 
-        // Use Math.abs() for both values as a defensive measure. PPN Masukan
-        // is now an asset account, but older databases may still carry legacy
-        // contra-liability balances until they are reclassified. Backend now
-        // returns absolute values, but we guard against any future regression:
-        //   CORRECT: 6,600,000 - 1,100,000 = 5,500,000
-        //   NOT:     6,600,000 - (-1,100,000) = 7,700,000
-        const ppnMasukan = Math.abs(masukanData.balance || 0);
-        const ppnKeluaran = Math.abs(keluaranData.balance || 0);
+        // API reports input VAT as debit-positive, including supplier corrections.
+        const ppnMasukan = Number(masukanData.balance || 0);
+        const ppnKeluaran = Number(keluaranData.balance || 0);
         // Round to 2 decimals to avoid floating point precision issues without losing cents.
         const ppnTerutang = Math.round((ppnKeluaran - ppnMasukan) * 100) / 100;
 

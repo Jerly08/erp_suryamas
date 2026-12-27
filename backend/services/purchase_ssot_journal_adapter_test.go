@@ -102,13 +102,37 @@ func TestGetPurchaseRelatedJournalEntriesIncludesAdjustments(t *testing.T) {
 		t.Fatalf("seed journal lines: %v", err)
 	}
 
+	unrelated := entries[1]
+	unrelated.ID = 0
+	unrelated.EntryNumber = "CUSTOMER-77"
+	unrelated.Description = "Customer receipt"
+	unrelated.SourceCode = ""
+	if err := db.Create(&unrelated).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	vendorPaymentID := uint64(83)
+	billID := uint(purchaseID)
+	if err := db.Create(&models.PaymentAllocation{BillID: &billID, PaymentID: vendorPaymentID, AllocatedAmount: 100}).Error; err != nil {
+		t.Fatal(err)
+	}
+	vendor := unrelated
+	vendor.ID = 0
+	vendor.EntryNumber = "VENDOR-83"
+	vendor.SourceType = "PURCHASE_PAYMENT"
+	vendor.SourceID = &vendorPaymentID
+	vendor.Description = "Vendor payment"
+	if err := db.Create(&vendor).Error; err != nil {
+		t.Fatal(err)
+	}
+
 	related, err := adapter.GetPurchaseRelatedJournalEntries(context.Background(), purchaseID, true)
 	if err != nil {
 		t.Fatalf("get purchase related journal entries: %v", err)
 	}
 
-	if len(related) != 3 {
-		t.Fatalf("expected 3 related journal entries, got %d", len(related))
+	if len(related) != 4 {
+		t.Fatalf("expected 4 related journal entries, got %d", len(related))
 	}
 	if related[0].SourceType != models.SSOTSourceTypeAdjustment {
 		t.Fatalf("expected latest related journal to be adjustment, got %s", related[0].SourceType)
@@ -116,11 +140,15 @@ func TestGetPurchaseRelatedJournalEntriesIncludesAdjustments(t *testing.T) {
 
 	found := map[string]bool{}
 	for _, entry := range related {
+		if entry.ID == unrelated.ID {
+			t.Fatal("included unrelated customer receipt")
+		}
 		found[entry.SourceType] = true
 	}
 	for _, sourceType := range []string{
 		models.SSOTSourceTypePurchase,
 		models.SSOTSourceTypePayment,
+		"PURCHASE_PAYMENT",
 		models.SSOTSourceTypeAdjustment,
 	} {
 		if !found[sourceType] {

@@ -1,3 +1,4 @@
+import { useTranslation } from '@/hooks/useTranslation';
 import React, { useState, useEffect } from 'react';
 import {
     Box,
@@ -29,6 +30,7 @@ import BOMFormModal from './BOMFormModal';
 import ComponentTemplateManagerModal from './ComponentTemplateManagerModal';
 
 const BOMMasterData: React.FC = () => {
+    const { t } = useTranslation();
     const { canCreate, canEdit, canDelete } = useModulePermissions('boms');
     const [boms, setBoms] = useState<BOM[]>([]);
     const [searchTerm, setSearchTerm] = useState('');
@@ -62,7 +64,7 @@ const BOMMasterData: React.FC = () => {
             }
         } catch (error: any) {
             toast({
-                title: 'Error loading BOM templates',
+                title: t('bom.failed'),
                 description: error.message,
                 status: 'error',
                 isClosable: true,
@@ -100,18 +102,18 @@ const BOMMasterData: React.FC = () => {
     };
 
     const handleDelete = async (id: number) => {
-        if (!canDelete || !window.confirm('Are you sure you want to delete this BOM template?')) return;
+        if (!canDelete || !window.confirm(t('bom.confirm'))) return;
         try {
             await bomService.deleteBOM(id);
             toast({
-                title: 'BOM deleted successfully',
+                title: t('bom.deleted'),
                 status: 'success',
                 isClosable: true,
             });
             fetchBOMs();
         } catch (error: any) {
             toast({
-                title: 'Failed to delete BOM',
+                title: t('bom.deleteFailed'),
                 description: error.message,
                 status: 'error',
                 isClosable: true,
@@ -120,10 +122,10 @@ const BOMMasterData: React.FC = () => {
     };
 
     return (
-        <SimpleLayout title="Bill of Materials (BOM) Master Data">
+        <SimpleLayout title={t('bom.master')}>
             <Box bg={cardBg} p={6} borderRadius="lg" shadow="sm" border="1px solid" borderColor={borderColor}>
                 <Flex justify="space-between" align="center" mb={6}>
-                    <Heading size="md" color={headingColor}>Master BOM Templates</Heading>
+                    <Heading size="md" color={headingColor}>{t('bom.title')}</Heading>
                     <HStack spacing={2}>
                         <Button
                             leftIcon={<FiClipboard />}
@@ -131,7 +133,7 @@ const BOMMasterData: React.FC = () => {
                             variant="outline"
                             onClick={() => setTemplateManagerOpen(true)}
                         >
-                            Manage Templates
+                            {t('bom.manage')}
                         </Button>
                         {canCreate && (
                             <Button
@@ -139,7 +141,7 @@ const BOMMasterData: React.FC = () => {
                                 colorScheme="blue"
                                 onClick={handleAddClick}
                             >
-                                Add New BOM
+                                {t('bom.add')}
                             </Button>
                         )}
                     </HStack>
@@ -152,7 +154,7 @@ const BOMMasterData: React.FC = () => {
                         </InputLeftElement>
                         <Input
                             type="text"
-                            placeholder="Search BOM code or name..."
+                            placeholder={t('bom.search')}
                             value={searchTerm}
                             onChange={handleSearch}
                             bg={inputBg}
@@ -169,21 +171,21 @@ const BOMMasterData: React.FC = () => {
                     <Table variant="simple" size="sm">
                         <Thead bg={tableHeadBg}>
                             <Tr>
-                                <Th color={mutedTextColor} borderColor={borderColor}>Code</Th>
-                                <Th color={mutedTextColor} borderColor={borderColor}>Name</Th>
-                                <Th color={mutedTextColor} borderColor={borderColor}>Target Product</Th>
-                                <Th isNumeric color={mutedTextColor} borderColor={borderColor}>Target Qty</Th>
-                                <Th isNumeric color={mutedTextColor} borderColor={borderColor}>Cost / Unit</Th>
-                                <Th isNumeric color={mutedTextColor} borderColor={borderColor}>Batch Cost</Th>
-                                <Th color={mutedTextColor} borderColor={borderColor}>Items Count</Th>
-                                <Th textAlign="center" color={mutedTextColor} borderColor={borderColor}>Actions</Th>
+                                <Th color={mutedTextColor} borderColor={borderColor}>{t('bom.code')}</Th>
+                                <Th color={mutedTextColor} borderColor={borderColor}>{t('bom.name')}</Th>
+                                <Th color={mutedTextColor} borderColor={borderColor}>{t('bom.target')}</Th>
+                                <Th isNumeric color={mutedTextColor} borderColor={borderColor}>{t('bom.quantity')}</Th>
+                                <Th isNumeric color={mutedTextColor} borderColor={borderColor}>{t('bom.unitCost')}</Th>
+                                <Th isNumeric color={mutedTextColor} borderColor={borderColor}>{t('bom.batchCost')}</Th>
+                                <Th color={mutedTextColor} borderColor={borderColor}>{t('bom.count')}</Th>
+                                <Th textAlign="center" color={mutedTextColor} borderColor={borderColor}>{t('bom.actions')}</Th>
                             </Tr>
                         </Thead>
                         <Tbody>
                             {filteredBOMs.length === 0 ? (
                                 <Tr>
                                     <Td colSpan={8} textAlign="center" py={4} color={mutedTextColor} borderColor={borderColor}>
-                                        No BOM templates found.
+                                        {t('bom.empty')}
                                     </Td>
                                 </Tr>
                             ) : (
@@ -191,7 +193,7 @@ const BOMMasterData: React.FC = () => {
                                     <Tr key={bom.id} _hover={{ bg: rowHoverBg }}>
                                         <Td fontWeight="medium" color={textColor} borderColor={borderColor}>{bom.code}</Td>
                                         <Td color={textColor} borderColor={borderColor}>{bom.name}</Td>
-                                        <Td color={textColor} borderColor={borderColor}>{bom.target_product?.name || `Product ID: ${bom.target_product_id}`}</Td>
+                                        <Td color={textColor} borderColor={borderColor}>{bom.target_product?.name || `${t('bom.productId')} ${bom.target_product_id}`}</Td>
                                         <Td isNumeric color={textColor} borderColor={borderColor}>{bom.target_quantity}</Td>
                                         <Td isNumeric fontWeight="bold" color={costColor} borderColor={borderColor}>
                                             {formatCurrencyDetailed(bom.total_cost)}
@@ -201,7 +203,7 @@ const BOMMasterData: React.FC = () => {
                                         </Td>
                                         <Td borderColor={borderColor}>
                                             <Badge colorScheme="purple" variant="subtle">
-                                                {bom.items?.length || 0} Components
+                                                {bom.items?.length || 0} {t('bom.components')}
                                             </Badge>
                                         </Td>
                                         <Td borderColor={borderColor}>
@@ -211,7 +213,7 @@ const BOMMasterData: React.FC = () => {
                                                     variant="ghost"
                                                     colorScheme="gray"
                                                     onClick={() => handleViewClick(bom)}
-                                                    title="View Details"
+                                                    title={t('bom.view')}
                                                 >
                                                     <Icon as={FiEye} />
                                                 </Button>
@@ -221,7 +223,7 @@ const BOMMasterData: React.FC = () => {
                                                         variant="ghost"
                                                         colorScheme="blue"
                                                         onClick={() => handleEditClick(bom)}
-                                                        title="Edit"
+                                                        title={t('bom.edit')}
                                                     >
                                                         <Icon as={FiEdit} />
                                                     </Button>
@@ -232,7 +234,7 @@ const BOMMasterData: React.FC = () => {
                                                         variant="ghost"
                                                         colorScheme="red"
                                                         onClick={() => handleDelete(bom.id)}
-                                                        title="Delete"
+                                                        title={t('bom.delete')}
                                                     >
                                                         <Icon as={FiTrash2} />
                                                     </Button>

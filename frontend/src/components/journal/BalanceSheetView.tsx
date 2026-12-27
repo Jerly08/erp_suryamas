@@ -36,6 +36,7 @@ import {
 import {
   PeriodFilterOption,
   formatDateOnly,
+  formatPeriodRange,
   periodClosingService,
 } from "@/services/periodClosingService";
 import {
@@ -68,7 +69,7 @@ const downloadBlob = (blob: Blob, filename: string) => {
 };
 
 export default function BalanceSheetView() {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const toast = useToast();
   const cardBg = useColorModeValue("white", "gray.800");
   const textColor = useColorModeValue("gray.800", "gray.100");
@@ -432,7 +433,9 @@ export default function BalanceSheetView() {
                         key={periodOption.period.id}
                         value={String(periodOption.period.id)}
                       >
-                        {periodOption.label}
+                        {/^Period closing from \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}$/.test(periodOption.period.description)
+                          ? formatPeriodRange(periodOption.period.start_date, periodOption.period.end_date, language === "id" ? "id-ID" : "en-US")
+                          : periodOption.label}
                       </option>
                     ))}
                   </Select>
@@ -512,10 +515,9 @@ export default function BalanceSheetView() {
                     </HStack>
                     <HStack justify="center" spacing={2}>
                       <Text color={mutedTextColor}>
-                        {t("journal.balanceSheetReport.asOf")}:
-                      </Text>
-                      <Text color={textColor}>
-                        {formatLongDate(archiveMetadata.end_date)}
+                        {t("journal.balanceSheetReport.asOf", {
+                          date: formatLongDate(archiveMetadata.end_date),
+                        })}
                       </Text>
                       <Badge
                         colorScheme={

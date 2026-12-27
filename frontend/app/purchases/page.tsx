@@ -151,6 +151,7 @@ import { getPurchasePPhStatus } from "@/utils/taxPaymentStatus";
 // SSOT Journal Integration
 import PurchaseJournalEntriesModal from "../../src/components/purchase/PurchaseJournalEntriesModal";
 import purchaseJournalService from "../../src/services/purchaseJournalService";
+import SupplierReturn from "@/components/purchase/SupplierReturn";
 import { API_ENDPOINTS } from "@/config/api";
 
 const PAYMENT_PROOF_ACCEPT = ".pdf,.jpg,.jpeg,.png,.webp";
@@ -1109,6 +1110,18 @@ const PurchasesPage: React.FC = () => {
   const isServiceCompany = user?.company_type === "SERVICE";
   const toast = useToast();
   const { t, language } = useTranslation();
+  const localText=(id:string,en:string)=>language==="id"?id:en;
+  const [returnPO,setReturnPO]=useState<Purchase|null>(null);
+  const actionLabels:Record<string,string>={
+    "View":localText("Lihat","View"),"Submit for Approval":localText("Ajukan persetujuan","Submit for approval"),
+    "Review & Finalisasi":localText("Tinjau dan setujui","Review and finalize"),
+    "Menunggu Finalisasi":localText("Menunggu persetujuan akhir","Awaiting final approval"),
+    "Review Progress":localText("Lihat progres","Review progress"),
+    "Action Required":localText("Perlu tindakan","Action required"),
+    "Action Required (Escalated)":localText("Perlu tindakan lanjutan","Action required (escalated)"),
+    "Submit Ulang":localText("Ajukan ulang","Resubmit"),
+    "Menunggu Revisi Finance":localText("Menunggu revisi keuangan","Awaiting finance revision"),
+  };
   const {
     isOpen: isFilterOpen,
     onOpen: onFilterOpen,
@@ -2122,7 +2135,7 @@ const PurchasesPage: React.FC = () => {
       onAddProductClose();
 
       toast({
-        title: "Success",
+        title: t("common.success"),
         description: `Product "${newProduct.data.name}" created successfully and selected`,
         status: "success",
         duration: 3000,
@@ -2476,7 +2489,7 @@ const PurchasesPage: React.FC = () => {
         accounting_status: filters.accounting_status || undefined,
       });
       toast({
-        title: "Success",
+        title: t("common.success"),
         description: "Purchase report PDF has been downloaded",
         status: "success",
         duration: 3000,
@@ -2503,7 +2516,7 @@ const PurchasesPage: React.FC = () => {
         accounting_status: filters.accounting_status || undefined,
       });
       toast({
-        title: "Success",
+        title: t("common.success"),
         description: "Purchase report CSV has been downloaded",
         status: "success",
         duration: 3000,
@@ -2524,8 +2537,8 @@ const PurchasesPage: React.FC = () => {
       await purchaseService.submitForApproval(purchaseId);
       await fetchPurchases(); // Refresh data
       toast({
-        title: "Success",
-        description: "Purchase submitted for approval",
+        title: t("common.success"),
+        description: language === "id" ? "Pembelian diajukan untuk persetujuan." : "Purchase submitted for approval",
         status: "success",
         duration: 3000,
         isClosable: true,
@@ -2560,7 +2573,7 @@ const PurchasesPage: React.FC = () => {
       await purchaseService.delete(purchaseId);
       await fetchPurchases(); // Refresh data
       toast({
-        title: "Success",
+        title: t("common.success"),
         description: `Purchase ${isApproved ? "(APPROVED)" : ""} deleted successfully`,
         status: "success",
         duration: 3000,
@@ -2873,7 +2886,7 @@ const PurchasesPage: React.FC = () => {
     } catch (err: any) {
       toast({
         title: "Error",
-        description: "Failed to fetch purchase details for receipt creation",
+        description: localText("Gagal memuat detail pembelian","Failed to fetch purchase details for receipt creation"),
         status: "error",
         duration: 3000,
         isClosable: true,
@@ -3629,7 +3642,7 @@ const PurchasesPage: React.FC = () => {
       console.error("Error fetching receipts:", err);
       toast({
         title: "Error",
-        description: "Failed to fetch receipts",
+        description: localText("Gagal memuat penerimaan","Failed to fetch receipts"),
         status: "error",
         duration: 3000,
         isClosable: true,
@@ -3671,7 +3684,7 @@ const PurchasesPage: React.FC = () => {
       window.URL.revokeObjectURL(url);
 
       toast({
-        title: "Success",
+        title: t("common.success"),
         description: `Receipt ${receiptNumber} PDF downloaded successfully`,
         status: "success",
         duration: 3000,
@@ -3681,7 +3694,7 @@ const PurchasesPage: React.FC = () => {
       console.error("Error downloading receipt PDF:", err);
       toast({
         title: "Error",
-        description: "Failed to download receipt PDF",
+        description: localText("Gagal mengunduh PDF penerimaan","Failed to download receipt PDF"),
         status: "error",
         duration: 3000,
         isClosable: true,
@@ -3982,7 +3995,7 @@ const PurchasesPage: React.FC = () => {
       window.URL.revokeObjectURL(url);
 
       toast({
-        title: "Success",
+        title: t("common.success"),
         description: `All receipts for ${purchase.code} downloaded successfully`,
         status: "success",
         duration: 3000,
@@ -4784,7 +4797,7 @@ const PurchasesPage: React.FC = () => {
         <VStack align="stretch" spacing={4}>
           <Box>
             <Text fontWeight="semibold" fontSize="sm" color="blue.700">
-              PPN berdasarkan komponen / DPP Nilai Lain
+              {localText("PPN berdasarkan komponen / DPP Nilai Lain","VAT by component or alternative tax base")}
             </Text>
             <Text fontSize="xs" color="blue.700" mt={1}>
               Pilih komponen yang menjadi dasar PPN. DPP dan PPN mengikuti faktur pajak, bukan subtotal seluruh Purchase.
@@ -5859,9 +5872,9 @@ const PurchasesPage: React.FC = () => {
         );
 
         toast({
-          title: "Purchase Final Approved",
+          title: language === "id" ? "Pembelian disetujui" : "Purchase approved",
           description:
-            "Koreksi pajak, pembayaran, dan COA tersimpan; jurnal purchase sudah diposting.",
+            language === "id" ? "Pajak, pembayaran, dan akun tersimpan. Jurnal pembelian sudah dibukukan." : "Tax, payment and accounts saved. The purchase journal was posted.",
           status: "success",
           duration: 5000,
           isClosable: true,
@@ -5912,9 +5925,9 @@ const PurchasesPage: React.FC = () => {
       });
 
       toast({
-        title: "Purchase Final Approved",
+        title: language === "id" ? "Pembelian disetujui" : "Purchase approved",
         description:
-          "Jurnal purchase sudah diposting dan proses stok/payable sudah dijalankan.",
+          language === "id" ? "Jurnal pembelian, stok, dan utang sudah diperbarui." : "Purchase journal, inventory and payables updated.",
         status: "success",
         duration: 5000,
         isClosable: true,
@@ -6130,15 +6143,14 @@ const PurchasesPage: React.FC = () => {
         <HStack justify="space-between" align="start" mb={3}>
           <Box>
             <Text fontSize="sm" fontWeight="semibold" color={textPrimary}>
-              Termin Pembayaran Credit
+              {localText("Termin pembelian kredit","Credit payment schedule")}
             </Text>
             <Text fontSize="xs" color={textSecondary}>
-              Atur jadwal pembayaran vendor. Jurnal hutang tetap memakai total
-              purchase, termin dipakai saat record payment.
+              {localText("Atur jadwal pembayaran pemasok. Jurnal utang tetap menggunakan nilai total pembelian.","Set the supplier payment schedule. The payable is posted for the full purchase amount.")}
             </Text>
           </Box>
           <Button size="sm" leftIcon={<FiPlus />} onClick={addPaymentTermRow}>
-            Tambah Termin
+            {localText("Tambah termin","Add installment")}
           </Button>
         </HStack>
 
@@ -6146,7 +6158,7 @@ const PurchasesPage: React.FC = () => {
           <Alert status="info" borderRadius="md" mb={3}>
             <AlertIcon />
             <Text fontSize="sm">
-              Jika termin tidak diisi, sistem otomatis membuat 1 termin sebesar{" "}
+              {localText("Jika dikosongkan, sistem membuat satu termin sebesar","If left blank, one installment will be created for")}{" "}
               {formatCurrency(purchaseTotal)}.
             </Text>
           </Alert>
@@ -6160,18 +6172,18 @@ const PurchasesPage: React.FC = () => {
                 alignItems="end"
               >
                 <FormControl gridColumn={{ base: "auto", md: "span 2" }}>
-                  <FormLabel fontSize="xs">Termin</FormLabel>
+                  <FormLabel fontSize="xs">{localText("Termin","Installment")}</FormLabel>
                   <Input
                     size="sm"
                     value={term.description}
                     onChange={(e) =>
                       updatePaymentTermRow(index, "description", e.target.value)
                     }
-                    placeholder={`Termin ${index + 1}`}
+                    placeholder={localText("Termin", "Installment") + " " + (index + 1)}
                   />
                 </FormControl>
                 <FormControl gridColumn={{ base: "auto", md: "span 4" }}>
-                  <FormLabel fontSize="xs">Nominal</FormLabel>
+                  <FormLabel fontSize="xs">{localText("Nominal","Amount")}</FormLabel>
                   <Input
                     size="sm"
                     value={term.amount}
@@ -6183,7 +6195,7 @@ const PurchasesPage: React.FC = () => {
                   />
                 </FormControl>
                 <FormControl gridColumn={{ base: "auto", md: "span 4" }}>
-                  <FormLabel fontSize="xs">Jatuh Tempo</FormLabel>
+                  <FormLabel fontSize="xs">{localText("Jatuh tempo","Due date")}</FormLabel>
                   <Input
                     size="sm"
                     type="date"
@@ -6194,7 +6206,7 @@ const PurchasesPage: React.FC = () => {
                   />
                 </FormControl>
                 <IconButton
-                  aria-label="Hapus termin"
+                  aria-label={localText("Hapus termin","Remove installment")}
                   icon={<FiTrash2 />}
                   size="sm"
                   variant="outline"
@@ -6210,7 +6222,7 @@ const PurchasesPage: React.FC = () => {
         <SimpleGrid columns={{ base: 1, md: 3 }} spacing={3} mt={4}>
           <Box>
             <Text fontSize="xs" color={textSecondary}>
-              Total Purchase
+              {localText("Total pembelian","Total Purchase")}
             </Text>
             <Text fontSize="sm" fontWeight="bold">
               {formatCurrency(purchaseTotal)}
@@ -6218,7 +6230,7 @@ const PurchasesPage: React.FC = () => {
           </Box>
           <Box>
             <Text fontSize="xs" color={textSecondary}>
-              Total Termin
+              {localText("Total termin","Installment total")}
             </Text>
             <Text fontSize="sm" fontWeight="bold">
               {formatCurrency(termTotal || purchaseTotal)}
@@ -6226,10 +6238,10 @@ const PurchasesPage: React.FC = () => {
           </Box>
           <Box>
             <Text fontSize="xs" color={textSecondary}>
-              Selisih
+              {localText("Selisih","Difference")}
             </Text>
             <Badge colorScheme={isBalanced ? "green" : "red"}>
-              {hasTerms ? formatCurrency(difference) : "Auto 1 termin"}
+              {hasTerms ? formatCurrency(difference) : localText("Otomatis satu termin","One automatic installment")}
             </Badge>
           </Box>
         </SimpleGrid>
@@ -6693,7 +6705,7 @@ const PurchasesPage: React.FC = () => {
           taxInvoiceUploadError = uploadError;
         }
         toast({
-          title: "Success",
+          title: t("common.success"),
           description: taxInvoiceUploadError
             ? `Purchase ${response.code} tersimpan, tetapi upload faktur pajak gagal. Buka kembali draft ini dan upload faktur sebelum submit approval.`
             : paymentProofFile
@@ -6718,12 +6730,12 @@ const PurchasesPage: React.FC = () => {
           taxInvoiceUploadError = uploadError;
         }
         toast({
-          title: "Success",
+          title: t("common.success"),
           description: taxInvoiceUploadError
-            ? `Purchase ${response.code} berhasil dibuat sebagai draft, tetapi upload faktur pajak gagal. Upload kembali faktur sebelum submit approval.`
-            : paymentProofFile
-              ? `Purchase ${response.code} created dan bukti pembayaran bank tersimpan. Use "Submit for Approval" button to submit when ready.`
-              : `Purchase ${response.code} created successfully. Use "Submit for Approval" button to submit when ready.`,
+            ? (language === "id" ? `Draf ${response.code} tersimpan. Unggah ulang faktur pajak sebelum mengajukan persetujuan.` : `Draft ${response.code} saved. Upload the tax invoice again before submitting.`)
+            : (language === "id"
+                ? `Draf pembelian ${response.code} tersimpan.${paymentProofFile ? " Bukti pembayaran tersimpan." : ""} Ajukan untuk persetujuan setelah diperiksa.`
+                : `Purchase draft ${response.code} saved.${paymentProofFile ? " Payment proof saved." : ""} Submit for approval after review.`),
           status: "success",
           duration: 5000,
           isClosable: true,
@@ -7130,7 +7142,7 @@ const PurchasesPage: React.FC = () => {
             boxShadow: "md",
           }}
         >
-          {actionProps.text}
+          {actionLabels[actionProps.text] || actionProps.text}
         </Button>
 
         {/* Finance/Admin: Edit Tax & Payment button for PENDING purchases (read-only items) */}
@@ -7147,7 +7159,7 @@ const PurchasesPage: React.FC = () => {
               boxShadow: "md",
             }}
           >
-            Set Pajak & Pembayaran
+            {localText("Atur pajak dan pembayaran","Set tax and payment")}
           </Button>
         )}
 
@@ -7164,7 +7176,7 @@ const PurchasesPage: React.FC = () => {
               boxShadow: "md",
             }}
           >
-            Lengkapi COA
+            {localText("Lengkapi akun","Assign accounts")}
           </Button>
         )}
 
@@ -7188,7 +7200,7 @@ const PurchasesPage: React.FC = () => {
                 boxShadow: "md",
               }}
             >
-              Record Payment
+              {localText("Catat pembayaran","Record Payment")}
             </Button>
           )}
 
@@ -7211,7 +7223,7 @@ const PurchasesPage: React.FC = () => {
                 boxShadow: "md",
               }}
             >
-              Bayar PPh
+              {localText("Bayar PPh","Pay withholding tax")}
             </Button>
           )}
 
@@ -7238,7 +7250,7 @@ const PurchasesPage: React.FC = () => {
                 boxShadow: "md",
               }}
             >
-              Create Receipt
+              {localText("Catat penerimaan","Create Receipt")}
             </Button>
           )}
 
@@ -7261,10 +7273,12 @@ const PurchasesPage: React.FC = () => {
                 boxShadow: "md",
               }}
             >
-              Receipts
+              {localText("Daftar penerimaan","Receipts")}
             </Button>
           )}
 
+        {["APPROVED","PAID","COMPLETED"].includes(purchaseStatus) && (roleNorm==="admin"||isFinanceManagerRole(roleNorm)) && purchaseHasReceiptableItems(purchase) &&
+          <Button variant="outline" size="xs" colorScheme="orange" onClick={()=>setReturnPO(purchase)}>{localText("Retur pemasok","Supplier return")}</Button>}
         {/* View Journal Entries button for APPROVED or PAID purchases - for users with report view permissions */}
         {(purchaseStatus === "APPROVED" ||
           purchaseStatus === "PAID" ||
@@ -7341,6 +7355,7 @@ const PurchasesPage: React.FC = () => {
     <ProtectedModule module="purchases">
       <CompanyTypeGuard moduleName="Purchases">
         <SimpleLayout>
+          {returnPO && <SupplierReturn id={returnPO.id} code={returnPO.code} vendor={returnPO.vendor?.name} close={()=>setReturnPO(null)} refresh={()=>void fetchPurchases()}/>}
           <Box bg={bgColor} minH="100vh" p={6}>
             <VStack spacing={6} align="stretch">
               {/* Enhanced Header */}
@@ -7839,21 +7854,19 @@ const PurchasesPage: React.FC = () => {
                           >
                             <FiFileText size={18} />
                           </Box>
-                          <Heading size="sm">Monitoring Accounting</Heading>
+                          <Heading size="sm">{localText("Pemantauan akuntansi","Accounting overview")}</Heading>
                           <Badge colorScheme="orange" variant="subtle">
-                            Siap Input GL/COA
+                            {localText("Siap dipetakan ke akun","Ready for account mapping")}
                           </Badge>
                         </HStack>
                         <Text fontSize="sm" color={textSecondary}>
-                          Gunakan filter ini untuk melihat Purchase yang sudah
-                          dibuat dan sudah disetujui Finance Manager, terutama
-                          yang masih menunggu Accounting melengkapi GL/COA.
+                          {localText("Lihat pembelian yang disetujui manajer keuangan dan masih perlu dipetakan ke akun buku besar.","Review purchases approved by the finance manager that still need ledger accounts.")}
                         </Text>
                       </Box>
 
                       <HStack spacing={2} wrap="wrap">
                         <Badge colorScheme="blue" px={3} py={1}>
-                          {pagination.total} data tampil
+                          {pagination.total} {localText("data ditampilkan","records shown")}
                         </Badge>
                         <Button
                           size="sm"
@@ -7866,7 +7879,7 @@ const PurchasesPage: React.FC = () => {
                             )
                           }
                         >
-                          Bulan Ini - Siap COA
+                          {localText("Siap dipetakan bulan ini","Ready this month")}
                         </Button>
                         <Button
                           size="sm"
@@ -7879,7 +7892,7 @@ const PurchasesPage: React.FC = () => {
                             )
                           }
                         >
-                          Semua Approved FM
+                          {localText("Disetujui manajer keuangan","Finance manager approved")}
                         </Button>
                         <Button
                           size="sm"
@@ -7893,7 +7906,7 @@ const PurchasesPage: React.FC = () => {
                             )
                           }
                         >
-                          Menunggu Final Approval
+                          {localText("Menunggu persetujuan akhir","Pending final approval")}
                         </Button>
                       </HStack>
                     </Flex>
@@ -7967,10 +7980,10 @@ const PurchasesPage: React.FC = () => {
                         mb={2}
                         color={textSecondary}
                       >
-                        Project
+                        {localText("Proyek","Project")}
                       </Text>
                       <Select
-                        placeholder="All Projects"
+                        placeholder={localText("Semua proyek","All Projects")}
                         value={filters.project_id || ""}
                         onChange={(e) =>
                           handleFilterChange({ project_id: e.target.value })
@@ -8011,10 +8024,10 @@ const PurchasesPage: React.FC = () => {
                           {t("purchases.pendingApprovalStatus")}
                         </option>
                         <option value="pending_accounting">
-                          Menunggu Accounting
+                          {localText("Menunggu akuntansi","Pending accounting")}
                         </option>
                         <option value="pending_final_approval">
-                          Menunggu Final Approval
+                          {localText("Menunggu persetujuan akhir","Pending final approval")}
                         </option>
                         <option value="approved">
                           {t("purchases.approved")}
@@ -8032,10 +8045,10 @@ const PurchasesPage: React.FC = () => {
                         mb={2}
                         color={textSecondary}
                       >
-                        Outstanding
+                        {localText("Sisa utang","Outstanding")}
                       </Text>
                       <Select
-                        placeholder="Semua"
+                        placeholder={localText("Semua","All")}
                         value={
                           filters.outstanding === true
                             ? "true"
@@ -8056,8 +8069,8 @@ const PurchasesPage: React.FC = () => {
                         }}
                         bg={cardBg}
                       >
-                        <option value="">Semua</option>
-                        <option value="true">Belum Lunas (Outstanding)</option>
+                        <option value="">{localText("Semua","All")}</option>
+                        <option value="true">{localText("Belum lunas","Outstanding")}</option>
                       </Select>
                     </Box>
 
@@ -8069,10 +8082,10 @@ const PurchasesPage: React.FC = () => {
                           mb={2}
                           color={textSecondary}
                         >
-                          Monitoring Accounting
+                          {localText("Pemantauan akuntansi","Accounting overview")}
                         </Text>
                         <Select
-                          placeholder="Semua Purchase"
+                          placeholder={localText("Semua pembelian","All purchases")}
                           value={filters.accounting_status || ""}
                           onChange={(e) =>
                             handleFilterChange({
@@ -8083,17 +8096,17 @@ const PurchasesPage: React.FC = () => {
                           }
                           bg={cardBg}
                         >
-                          <option value="">Semua Purchase</option>
+                          <option value="">{localText("Semua pembelian","All purchases")}</option>
                           <option value="READY_FOR_COA">
-                            Siap Input GL/COA
+                            {localText("Siap dipetakan ke akun","Ready for account mapping")}
                           </option>
                           <option value="APPROVED_BY_FINANCE">
-                            Approved Finance Manager
+                            {localText("Disetujui manajer keuangan","Finance manager approved")}
                           </option>
                           <option value="PENDING_FINAL_APPROVAL">
-                            Menunggu Final Approval
+                            {localText("Menunggu persetujuan akhir","Pending final approval")}
                           </option>
-                          <option value="COA_COMPLETED">COA Selesai</option>
+                          <option value="COA_COMPLETED">{localText("Akun lengkap","Accounts assigned")}</option>
                         </Select>
                       </Box>
                     )}
@@ -8218,12 +8231,11 @@ const PurchasesPage: React.FC = () => {
                   gap={3}
                 >
                   <Text fontSize="sm" color={textSecondary}>
-                    Menampilkan {purchaseStartRow}-{purchaseEndRow} dari{" "}
-                    {purchaseTotalRows} purchase
+                    {localText("Menampilkan","Showing")} {purchaseStartRow}–{purchaseEndRow} {localText("dari","of")} {purchaseTotalRows} {localText("pembelian","purchases")}
                   </Text>
                   <Flex align="center" gap={2} wrap="wrap">
                     <Text fontSize="sm" color={textSecondary}>
-                      Rows
+                      {localText("Baris","Rows")}
                     </Text>
                     <Select
                       size="sm"
@@ -8245,10 +8257,10 @@ const PurchasesPage: React.FC = () => {
                       onClick={() => handlePageChange(pagination.page - 1)}
                       isDisabled={loading || pagination.page <= 1}
                     >
-                      Prev
+                      {localText("Sebelumnya","Prev")}
                     </Button>
                     <Text fontSize="sm" color={textSecondary}>
-                      Halaman {pagination.page} / {purchaseTotalPages}
+                      {localText("Halaman","Page")} {pagination.page} / {purchaseTotalPages}
                     </Text>
                     <Button
                       size="sm"
@@ -8260,7 +8272,7 @@ const PurchasesPage: React.FC = () => {
                         pagination.page >= purchaseTotalPages
                       }
                     >
-                      Next
+                      {localText("Berikutnya","Next")}
                     </Button>
                   </Flex>
                 </Flex>
@@ -8487,7 +8499,7 @@ const PurchasesPage: React.FC = () => {
 	                                <>
 	                                  <FormControl>
 	                                    <FormLabel fontSize="sm">
-	                                      Biaya Lain-lain
+	                                      {localText("Biaya lain-lain","Other costs")}
 	                                    </FormLabel>
 	                                    <Text fontWeight="medium">
 	                                      {formatCurrency(
@@ -8498,7 +8510,7 @@ const PurchasesPage: React.FC = () => {
 	                                  </FormControl>
 	                                  <FormControl>
 	                                    <FormLabel fontSize="sm">
-	                                      Keterangan Biaya Lain-lain
+	                                      {localText("Keterangan biaya lain-lain","Other cost description")}
 	                                    </FormLabel>
 	                                    <Text
 	                                      fontWeight="medium"
@@ -8574,7 +8586,7 @@ const PurchasesPage: React.FC = () => {
                                                   color={textSecondary}
                                                   fontSize="xs"
                                                 >
-                                                  Termin
+                                                  {localText("Termin","Installment")}
                                                 </Text>
                                                 <Text fontWeight="semibold">
                                                   {term.description ||
@@ -8586,7 +8598,7 @@ const PurchasesPage: React.FC = () => {
                                                   color={textSecondary}
                                                   fontSize="xs"
                                                 >
-                                                  Nominal
+                                                  {localText("Nominal","Amount")}
                                                 </Text>
                                                 <Text fontWeight="semibold">
                                                   {formatCurrency(term.amount)}
@@ -8624,7 +8636,7 @@ const PurchasesPage: React.FC = () => {
                                                   color={textSecondary}
                                                   fontSize="xs"
                                                 >
-                                                  Jatuh Tempo
+                                                  {localText("Jatuh tempo","Due date")}
                                                 </Text>
                                                 <Text>
                                                   {term.due_date
@@ -9660,7 +9672,7 @@ const PurchasesPage: React.FC = () => {
                                       fontSize="sm"
                                       fontWeight="medium"
                                     >
-                                      Vendor
+                                      {localText("Pemasok","Vendor")}
                                     </FormLabel>
                                     <SearchableSelect
                                       options={vendors.map((vendor) => ({
@@ -9669,7 +9681,7 @@ const PurchasesPage: React.FC = () => {
                                         name: vendor.name,
                                         active: true,
                                       }))}
-                                      placeholder="Cari / pilih vendor"
+                                      placeholder={localText("Cari atau pilih pemasok","Search or select a supplier")}
                                       value={formData.vendor_id}
                                       onChange={(value) =>
                                         setFormData((previous) => ({
@@ -9903,7 +9915,7 @@ const PurchasesPage: React.FC = () => {
                                     <Thead bg={tableHeaderBg}>
                                       <Tr>
                                         <Th>Item</Th>
-                                        <Th isNumeric>Qty</Th>
+                                        <Th isNumeric>{localText("Jumlah","Qty")}</Th>
                                         <Th isNumeric>Harga Satuan</Th>
                                         <Th isNumeric>Diskon</Th>
                                         <Th isNumeric>Total Baris</Th>
@@ -10076,7 +10088,7 @@ const PurchasesPage: React.FC = () => {
                             fontWeight="semibold"
                             color={textPrimary}
                           >
-                            💰 Tax Configuration
+                            {localText("💰 Pengaturan pajak","💰 Tax Configuration")}
                           </Text>
                         </CardHeader>
                         <CardBody pt={0}>
@@ -10089,11 +10101,11 @@ const PurchasesPage: React.FC = () => {
                                 color={statColors.green}
                                 mb={3}
                               >
-                                ➕ Tax Additions (Penambahan)
+                                {localText("➕ Penambahan pajak","➕ Tax additions")}
                               </Text>
                               <FormControl mb={4}>
                                 <FormLabel fontSize="sm">
-                                  Perlakuan PPN
+                                  {localText("Perlakuan PPN","VAT treatment")}
                                 </FormLabel>
                                 <Select
                                   value={formData.vat_treatment}
@@ -10127,11 +10139,11 @@ const PurchasesPage: React.FC = () => {
                                   size="sm"
                                 >
                                   <option value="STANDARD">
-                                    PPN standar dari seluruh subtotal
+                                    {localText("PPN standar dari seluruh subtotal","Standard VAT on the full subtotal")}
                                   </option>
-                                  <option value="NONE">Tanpa PPN</option>
+                                  <option value="NONE">{localText("Tanpa PPN","No VAT")}</option>
                                   <option value="COMPONENT_DPP_NILAI_LAIN">
-                                    PPN berdasarkan komponen / DPP Nilai Lain
+                                    {localText("PPN berdasarkan komponen / DPP Nilai Lain","VAT by component or alternative tax base")}
                                   </option>
                                 </Select>
                               </FormControl>
@@ -10141,7 +10153,7 @@ const PurchasesPage: React.FC = () => {
                               >
                                 <FormControl>
                                   <FormLabel fontSize="sm">
-                                    PPN Rate (%)
+                                    {localText("Tarif PPN (%)","VAT rate (%)")}
                                   </FormLabel>
                                   <NumberInput
                                     value={formData.ppn_rate}
@@ -10161,13 +10173,13 @@ const PurchasesPage: React.FC = () => {
                                     </NumberInputStepper>
                                   </NumberInput>
                                   <FormHelperText fontSize="xs">
-                                    Pajak Pertambahan Nilai (default 11%)
+                                    {localText("Pajak Pertambahan Nilai","Value added tax")}
                                   </FormHelperText>
                                 </FormControl>
 
                                 <FormControl>
                                   <FormLabel fontSize="sm">
-                                    Other Tax Additions (%)
+                                    {localText("Tambahan pajak lain (%)","Other Tax Additions (%)")}
                                   </FormLabel>
                                   <NumberInput
                                     value={formData.other_tax_additions}
@@ -10189,13 +10201,13 @@ const PurchasesPage: React.FC = () => {
                                     </NumberInputStepper>
                                   </NumberInput>
                                   <FormHelperText fontSize="xs">
-                                    Pajak tambahan lainnya (opsional)
+                                    {localText("Pajak tambahan lainnya (opsional)","Additional taxes (optional)")}
                                   </FormHelperText>
                                 </FormControl>
 
                                 <FormControl>
                                   <FormLabel fontSize="sm">
-                                    Freight / Biaya Pengiriman
+                                    {localText("Biaya pengiriman","Freight")}
                                   </FormLabel>
                                   <CurrencyInput
                                     value={
@@ -10212,13 +10224,13 @@ const PurchasesPage: React.FC = () => {
                                     min={0}
                                   />
                                   <FormHelperText fontSize="xs">
-                                    Dikapitalisasi ke inventory valuation/HPP.
+                                    {localText("Dimasukkan ke nilai persediaan atau HPP.","Included in inventory valuation or cost of goods sold.")}
                                   </FormHelperText>
                                 </FormControl>
 
                                 <FormControl>
                                   <FormLabel fontSize="sm">
-                                    Biaya Lain-lain
+                                    {localText("Biaya lain-lain","Other costs")}
                                   </FormLabel>
                                   <CurrencyInput
                                     value={
@@ -10236,14 +10248,13 @@ const PurchasesPage: React.FC = () => {
                                     min={0}
                                   />
                                   <FormHelperText fontSize="xs">
-                                    Contoh: materai, admin bank, biaya tambahan
-                                    non-pengiriman.
+                                    {localText("Misalnya meterai dan biaya bank. Masukkan ongkir secara terpisah.","For example, stamp duty and bank fees. Enter freight separately.")}
                                   </FormHelperText>
                                 </FormControl>
 
                                 <FormControl>
                                   <FormLabel fontSize="sm">
-                                    Keterangan Biaya Lain-lain
+                                    {localText("Keterangan biaya lain-lain","Other cost description")}
                                   </FormLabel>
                                   <Input
                                     value={formData.other_cost_description}
@@ -10253,7 +10264,7 @@ const PurchasesPage: React.FC = () => {
                                         other_cost_description: e.target.value,
                                       })
                                     }
-                                    placeholder="Contoh: Biaya materai"
+                                    placeholder={localText("Misalnya biaya meterai","For example, stamp duty")}
                                     size="sm"
                                   />
                                 </FormControl>
@@ -10261,7 +10272,7 @@ const PurchasesPage: React.FC = () => {
                                 {canSelectAccountFromCOA && (
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      Akun Biaya Lain-lain
+                                      {localText("Akun biaya lain-lain","Other cost account")}
                                     </FormLabel>
                                     <Select
                                       value={formData.other_cost_account_id}
@@ -10305,12 +10316,12 @@ const PurchasesPage: React.FC = () => {
                                 color={statColors.red}
                                 mb={3}
                               >
-                                ➖ Tax Deductions (Pemotongan)
+                                {localText("➖ Pemotongan pajak","➖ Tax deductions")}
                               </Text>
                               <SimpleGrid columns={3} spacing={4}>
                                 <FormControl>
                                   <FormLabel fontSize="sm">
-                                    PPh 21 Rate (%)
+                                    {localText("Tarif PPh 21 (%)","PPh 21 rate (%)")}
                                   </FormLabel>
                                   <NumberInput
                                     value={formData.pph21_rate}
@@ -10338,7 +10349,7 @@ const PurchasesPage: React.FC = () => {
 
                                 <FormControl>
                                   <FormLabel fontSize="sm">
-                                    PPh 23 Rate (%)
+                                    {localText("Tarif PPh 23 (%)","PPh 23 rate (%)")}
                                   </FormLabel>
                                   <NumberInput
                                     value={formData.pph23_rate}
@@ -10366,7 +10377,7 @@ const PurchasesPage: React.FC = () => {
 
                                 <FormControl>
                                   <FormLabel fontSize="sm">
-                                    Other Tax Deductions (%)
+                                    {localText("Potongan pajak lain (%)","Other Tax Deductions (%)")}
                                   </FormLabel>
                                   <NumberInput
                                     value={formData.other_tax_deductions}
@@ -10388,7 +10399,7 @@ const PurchasesPage: React.FC = () => {
                                     </NumberInputStepper>
                                   </NumberInput>
                                   <FormHelperText fontSize="xs">
-                                    Potongan pajak lainnya (opsional)
+                                    {localText("Potongan pajak lainnya (opsional)","Other tax deductions (optional)")}
                                   </FormHelperText>
                                 </FormControl>
                               </SimpleGrid>
@@ -10410,7 +10421,7 @@ const PurchasesPage: React.FC = () => {
                                     fontWeight="semibold"
                                     color={textPrimary}
                                   >
-                                    Tax Summary:
+                                    {localText("Ringkasan pajak","Tax Summary:")}
                                   </Text>
                                   {(() => {
                                     const subtotal = formData.items.reduce(
@@ -10503,20 +10514,20 @@ const PurchasesPage: React.FC = () => {
                                             Subtotal: {formatCurrency(subtotal)}
                                           </Text>
                                           <Text color={textSecondary}>
-                                            Discount ({formData.discount}%): -
+                                            {localText("Diskon","Discount")} ({formData.discount}%): -
                                             {formatCurrency(
                                               subtotal * discount,
                                             )}
                                           </Text>
                                           <Text color={textSecondary}>
-                                            After Discount:{" "}
+                                            {localText("Setelah diskon","After discount")}:{" "}
                                             {formatCurrency(discountedSubtotal)}
                                           </Text>
                                           <Text
                                             color={statColors.blue}
                                             fontWeight="semibold"
                                           >
-                                            Harga Item sebelum PPh:{" "}
+                                            {localText("Nilai barang sebelum PPh","Items before withholding")}:{" "}
                                             {formatCurrency(discountedSubtotal)}
                                           </Text>
                                         </VStack>
@@ -10526,7 +10537,7 @@ const PurchasesPage: React.FC = () => {
                                             {formData.vat_treatment ===
                                             "COMPONENT_DPP_NILAI_LAIN"
                                               ? "+ PPN berdasarkan komponen: "
-                                              : `+ PPN (${formData.ppn_rate}%): `}
+                                              : `+ ${localText("PPN", "VAT")} (${formData.ppn_rate}%): `}
                                             {formatCurrency(ppnAmount)}
                                           </Text>
                                           {parseFloat(
@@ -10578,11 +10589,11 @@ const PurchasesPage: React.FC = () => {
                                             </Text>
                                           )}
                                           <Text color={textSecondary}>
-                                            Tagihan sebelum PPh:{" "}
+                                            {localText("Tagihan sebelum PPh","Invoice before withholding")}:{" "}
                                             {formatCurrency(grossBeforePPh)}
                                           </Text>
                                           <Text color={statColors.red}>
-                                            Amount PPh dipotong: -
+                                            {localText("Potongan PPh","Income tax withheld")}: -
                                             {formatCurrency(totalDeductions)}
                                           </Text>
                                           <Text
@@ -10592,7 +10603,7 @@ const PurchasesPage: React.FC = () => {
                                             borderColor={borderColor}
                                             pt={1}
                                           >
-                                            Net Payment Vendor:{" "}
+                                            {localText("Pembayaran bersih ke pemasok","Net supplier payment")}:{" "}
                                             {formatCurrency(finalTotal)}
                                           </Text>
                                         </VStack>
@@ -10616,14 +10627,14 @@ const PurchasesPage: React.FC = () => {
                             fontWeight="semibold"
                             color={textPrimary}
                           >
-                            💳 Payment Method
+                            {localText("💳 Metode pembayaran","💳 Payment Method")}
                           </Text>
                         </CardHeader>
                         <CardBody pt={0}>
                           <SimpleGrid columns={2} spacing={4}>
                             <FormControl isRequired>
                               <FormLabel fontSize="sm" fontWeight="medium">
-                                Payment Method
+                                {localText("Metode pembayaran","Payment Method")}
                               </FormLabel>
                               <Select
                                 value={formData.payment_method}
@@ -10637,22 +10648,22 @@ const PurchasesPage: React.FC = () => {
                                 }}
                                 size="sm"
                               >
-                                <option value="CREDIT">Credit</option>
-                                <option value="CASH">Cash</option>
+                                <option value="CREDIT">{localText("Kredit","Credit")}</option>
+                                <option value="CASH">{localText("Tunai","Cash")}</option>
                                 <option value="BANK_TRANSFER">
-                                  Bank Transfer
+                                  {localText("Transfer bank","Bank Transfer")}
                                 </option>
-                                <option value="CHECK">Check</option>
+                                <option value="CHECK">{localText("Cek","Check")}</option>
                               </Select>
                               <FormHelperText fontSize="xs">
                                 {formData.payment_method === "CREDIT" &&
-                                  "Purchase on credit - payment due later"}
+                                  localText("Pembelian kredit dibayar sesuai jatuh tempo","Purchase on credit - payment due later")}
                                 {formData.payment_method === "CASH" &&
-                                  "Direct cash payment"}
+                                  localText("Pembayaran tunai langsung","Direct cash payment")}
                                 {formData.payment_method === "BANK_TRANSFER" &&
-                                  "Electronic bank transfer"}
+                                  localText("Transfer antarbank","Electronic bank transfer")}
                                 {formData.payment_method === "CHECK" &&
-                                  "Payment by check"}
+                                  localText("Pembayaran dengan cek","Payment by check")}
                               </FormHelperText>
                             </FormControl>
 
@@ -10661,8 +10672,8 @@ const PurchasesPage: React.FC = () => {
                               <FormControl isRequired>
                                 <FormLabel fontSize="sm" fontWeight="medium">
                                   {formData.payment_method === "CASH"
-                                    ? "Cash Account"
-                                    : "Bank Account"}
+                                    ? localText("Akun kas","Cash Account")
+                                    : localText("Rekening bank","Bank Account")}
                                 </FormLabel>
                                 <Select
                                   value={formData.bank_account_id}
@@ -10676,10 +10687,10 @@ const PurchasesPage: React.FC = () => {
                                   disabled={loadingBankAccounts}
                                   placeholder={
                                     loadingBankAccounts
-                                      ? "Loading accounts..."
+                                      ? localText("Memuat akun...","Loading accounts...")
                                       : formData.payment_method === "CASH"
-                                        ? "Select cash account"
-                                        : "Select bank account"
+                                        ? localText("Pilih akun kas","Select cash account")
+                                        : localText("Pilih rekening bank","Select bank account")
                                   }
                                 >
                                   {bankAccounts
@@ -10717,7 +10728,7 @@ const PurchasesPage: React.FC = () => {
                             {formData.payment_method === "CREDIT" && (
                               <FormControl isRequired={canSelectAccountFromCOA}>
                                 <FormLabel fontSize="sm" fontWeight="medium">
-                                  Liability Account
+                                  {localText("Akun utang","Liability Account")}
                                 </FormLabel>
                                 {canSelectAccountFromCOA ? (
                                   <Select
@@ -10732,8 +10743,8 @@ const PurchasesPage: React.FC = () => {
                                     disabled={loadingCreditAccounts}
                                     placeholder={
                                       loadingCreditAccounts
-                                        ? "Loading accounts..."
-                                        : "Select liability account"
+                                        ? localText("Memuat akun...","Loading accounts...")
+                                        : localText("Pilih akun utang","Select liability account")
                                     }
                                   >
                                     {creditAccounts.map((account) => (
@@ -10754,18 +10765,17 @@ const PurchasesPage: React.FC = () => {
                                     bg={inputBg}
                                   >
                                     <Text fontSize="xs" fontWeight="semibold">
-                                      COA Liability Belum Dipilih
+                                      {localText("Akun utang belum dipilih","No liability account selected")}
                                     </Text>
                                     <Text fontSize="xs" color={textSecondary}>
-                                      GL/COA akan dilengkapi Accounting setelah
-                                      approval Finance Manager.
+                                      {localText("Staf akuntansi akan memilih akun setelah manajer keuangan memberikan persetujuan.","Accounting will assign the account after finance manager approval.")}
                                     </Text>
                                   </Box>
                                 )}
                                 <FormHelperText fontSize="xs">
                                   {canSelectAccountFromCOA
-                                    ? "Required: Select liability account for tracking credit purchases"
-                                    : "COA liability dikosongkan dan akan dilengkapi oleh Accounting sebelum final approval."}
+                                    ? localText("Pilih akun utang untuk mencatat pembelian kredit","Required: Select liability account for tracking credit purchases")
+                                    : localText("Akun harus terisi sebelum persetujuan akhir.","An account is required before final approval.")}
                                 </FormHelperText>
                               </FormControl>
                             )}
@@ -10778,7 +10788,7 @@ const PurchasesPage: React.FC = () => {
                             formData.payment_method !== "CASH" && (
                               <FormControl mt={4}>
                                 <FormLabel fontSize="sm" fontWeight="medium">
-                                  Payment Reference
+                                  {localText("Referensi pembayaran","Payment Reference")}
                                 </FormLabel>
                                 <Input
                                   value={formData.payment_reference}
@@ -10790,16 +10800,16 @@ const PurchasesPage: React.FC = () => {
                                   }
                                   placeholder={
                                     formData.payment_method === "CHECK"
-                                      ? "Check number"
+                                      ? localText("Nomor cek","Check number")
                                       : formData.payment_method ===
                                           "BANK_TRANSFER"
-                                        ? "Transaction ID or reference number"
-                                        : "Payment reference number"
+                                        ? localText("ID transaksi atau nomor referensi","Transaction ID or reference number")
+                                        : localText("Nomor referensi pembayaran","Payment reference number")
                                   }
                                   size="sm"
                                 />
                                 <FormHelperText fontSize="xs">
-                                  Optional reference for tracking this payment
+                                  {localText("Referensi opsional untuk melacak pembayaran ini","Optional reference for tracking this payment")}
                                 </FormHelperText>
                               </FormControl>
                             )}
@@ -10812,7 +10822,7 @@ const PurchasesPage: React.FC = () => {
                   <ModalFooter>
                     <HStack spacing={3}>
                       <Button variant="ghost" onClick={closeEditPurchase}>
-                        Cancel
+                        {localText("Batal","Cancel")}
                       </Button>
                       <Button
                         colorScheme="blue"
@@ -10857,7 +10867,7 @@ const PurchasesPage: React.FC = () => {
                         fontWeight="bold"
                         color={statColors.blue}
                       >
-                        Create New Purchase
+                        {localText("Buat pembelian","Create New Purchase")}
                       </Text>
                     </HStack>
                   </ModalHeader>
@@ -10902,7 +10912,7 @@ const PurchasesPage: React.FC = () => {
 
                             <FormControl isRequired>
                               <FormLabel fontSize="sm" fontWeight="medium">
-                                Vendor
+                                {localText("Pemasok","Vendor")}
                               </FormLabel>
                               <HStack spacing={2}>
                                 <Box flex={1}>
@@ -10913,7 +10923,7 @@ const PurchasesPage: React.FC = () => {
                                       name: vendor.name,
                                       active: true,
                                     }))}
-                                    placeholder="Cari / pilih vendor"
+                                    placeholder={localText("Cari atau pilih pemasok","Search or select a supplier")}
                                     value={formData.vendor_id}
                                     onChange={(value) =>
                                       setFormData((prev) => ({
@@ -10945,7 +10955,7 @@ const PurchasesPage: React.FC = () => {
 
                             <FormControl>
                               <FormLabel fontSize="sm" fontWeight="medium">
-                                Purchase Request
+                                {localText("Permintaan pembelian","Purchase Request")}
                               </FormLabel>
                               {loadingPRs ? (
                                 <Spinner size="sm" />
@@ -10954,7 +10964,7 @@ const PurchasesPage: React.FC = () => {
                                   options={purchaseRequests.map(
                                     getPurchaseRequestSearchOption,
                                   )}
-                                  placeholder="Select PR (Optional)"
+                                  placeholder={localText("Pilih permintaan pembelian (opsional)","Select PR (Optional)")}
                                   value={formData.purchase_request_id}
                                   onChange={(value) => {
                                     const selectedPrId = value.toString();
@@ -11034,19 +11044,19 @@ const PurchasesPage: React.FC = () => {
                                   ? selectablePurchaseRequestItems.length > 0
                                     ? `${selectablePurchaseRequestItems.length} item approved dari PR ini otomatis dimuat ke form purchase.`
                                     : "Tidak ada item approved yang belum dipakai dari PR ini."
-                                  : "Warning: Amount cannot exceed PR limit"}
+                                  : localText("Nilai tidak boleh melebihi batas permintaan pembelian","Warning: Amount cannot exceed PR limit")}
                               </FormHelperText>
                             </FormControl>
 
                             <FormControl>
                               <FormLabel fontSize="sm" fontWeight="medium">
-                                Project
+                                {localText("Proyek","Project")}
                               </FormLabel>
                               {loadingProjects ? (
                                 <Spinner size="sm" />
                               ) : (
                                 <Select
-                                  placeholder="Select Project (Optional)"
+                                  placeholder={localText("Pilih proyek (opsional)","Select Project (Optional)")}
                                   value={formData.project_id}
                                   onChange={(e) =>
                                     setFormData({
@@ -11075,7 +11085,7 @@ const PurchasesPage: React.FC = () => {
 
                             <FormControl isRequired>
                               <FormLabel fontSize="sm" fontWeight="medium">
-                                Purchase Date
+                                {localText("Tanggal pembelian","Purchase Date")}
                               </FormLabel>
                               <Input
                                 type="date"
@@ -11097,7 +11107,7 @@ const PurchasesPage: React.FC = () => {
 
                             <FormControl>
                               <FormLabel fontSize="sm" fontWeight="medium">
-                                Due Date
+                                {localText("Jatuh tempo","Due Date")}
                               </FormLabel>
                               <Input
                                 type="date"
@@ -11121,7 +11131,7 @@ const PurchasesPage: React.FC = () => {
                           <SimpleGrid columns={2} spacing={4} mt={4}>
                             <FormControl>
                               <FormLabel fontSize="sm" fontWeight="medium">
-                                Discount (%)
+                                {localText("Diskon (%)","Discount (%)")}
                               </FormLabel>
                               <NumberInput
                                 value={formData.discount}
@@ -11149,13 +11159,13 @@ const PurchasesPage: React.FC = () => {
                                 fontSize="xs"
                                 color={helperTextColor}
                               >
-                                Masukkan persentase diskon atas subtotal (0-100)
+                                {localText("Masukkan persentase diskon atas subtotal (0–100)","Enter the subtotal discount percentage (0–100)")}
                               </FormHelperText>
                             </FormControl>
 
                             <FormControl>
                               <FormLabel fontSize="sm" fontWeight="medium">
-                                Notes
+                                {localText("Catatan","Notes")}
                               </FormLabel>
                               <Textarea
                                 value={formData.notes}
@@ -11165,7 +11175,7 @@ const PurchasesPage: React.FC = () => {
                                     notes: e.target.value,
                                   })
                                 }
-                                placeholder="Enter any notes or descriptions..."
+                                placeholder={localText("Tulis catatan atau keterangan...","Enter any notes or descriptions...")}
                                 rows={3}
                                 size="sm"
                                 resize="vertical"
@@ -11190,7 +11200,7 @@ const PurchasesPage: React.FC = () => {
                               fontWeight="semibold"
                               color={textPrimary}
                             >
-                              🛒 Purchase Items
+                              {localText("🛒 Barang pembelian","🛒 Purchase Items")}
                             </Text>
                             <Button
                               size="sm"
@@ -11213,7 +11223,7 @@ const PurchasesPage: React.FC = () => {
                                 });
                               }}
                             >
-                              Add Item
+                              {localText("Tambah barang","Add Item")}
                             </Button>
                           </Flex>
                         </CardHeader>
@@ -11228,22 +11238,14 @@ const PurchasesPage: React.FC = () => {
                                     color={textSecondary}
                                     w="130px"
                                   >
-                                    Tipe Item
+                                    {localText("Jenis barang","Item type")}
                                   </Th>
                                   <Th
                                     fontSize="xs"
                                     fontWeight="semibold"
                                     color={textSecondary}
                                   >
-                                    Produk / Deskripsi Aset
-                                  </Th>
-                                  <Th
-                                    fontSize="xs"
-                                    fontWeight="semibold"
-                                    color={textSecondary}
-                                    isNumeric
-                                  >
-                                    Qty
+                                    {localText("Produk atau deskripsi aset","Product or asset description")}
                                   </Th>
                                   <Th
                                     fontSize="xs"
@@ -11251,7 +11253,7 @@ const PurchasesPage: React.FC = () => {
                                     color={textSecondary}
                                     isNumeric
                                   >
-                                    Unit Price (IDR)
+                                    {localText("Jumlah","Qty")}
                                   </Th>
                                   <Th
                                     fontSize="xs"
@@ -11259,7 +11261,15 @@ const PurchasesPage: React.FC = () => {
                                     color={textSecondary}
                                     isNumeric
                                   >
-                                    Discount (IDR)
+                                    {localText("Harga satuan (Rp)","Unit Price (IDR)")}
+                                  </Th>
+                                  <Th
+                                    fontSize="xs"
+                                    fontWeight="semibold"
+                                    color={textSecondary}
+                                    isNumeric
+                                  >
+                                    {localText("Diskon (Rp)","Discount (IDR)")}
                                   </Th>
                                   <Th
                                     fontSize="xs"
@@ -11268,7 +11278,7 @@ const PurchasesPage: React.FC = () => {
                                   >
                                     {isServiceCompany
                                       ? "Akun Beban *"
-                                      : "Account"}
+                                      : localText("Akun","Account")}
                                   </Th>
                                   <Th
                                     fontSize="xs"
@@ -11276,7 +11286,7 @@ const PurchasesPage: React.FC = () => {
                                     color={textSecondary}
                                     isNumeric
                                   >
-                                    Line Total (IDR)
+                                    {localText("Total baris (Rp)","Line Total (IDR)")}
                                   </Th>
                                   <Th
                                     fontSize="xs"
@@ -11284,7 +11294,7 @@ const PurchasesPage: React.FC = () => {
                                     color={textSecondary}
                                     w="60px"
                                   >
-                                    Action
+                                    {localText("Aksi","Action")}
                                   </Th>
                                 </Tr>
                               </Thead>
@@ -11297,7 +11307,7 @@ const PurchasesPage: React.FC = () => {
                                           fontSize="sm"
                                           color={textSecondary}
                                         >
-                                          No items added yet
+                                          {localText("Belum ada barang","No items added yet")}
                                         </Text>
                                         <Text
                                           fontSize="xs"
@@ -11378,16 +11388,16 @@ const PurchasesPage: React.FC = () => {
                                           _focusVisible={fieldFocusStyles}
                                         >
                                           <option value="INVENTORY">
-                                            📦 Persediaan
+                                            {localText("📦 Persediaan","📦 Inventory")}
                                           </option>
                                           <option value="ASSET">
-                                            🏢 Aset Tetap
+                                            {localText("🏢 Aset tetap","🏢 Fixed asset")}
                                           </option>
                                           <option value="PREPAID">
-                                            ⏳ Prepaid Expense
+                                            {localText("⏳ Beban dibayar di muka","⏳ Prepaid Expense")}
                                           </option>
                                           <option value="EXPENSE">
-                                            Beban / Jasa Manual
+                                            {localText("Beban atau jasa lainnya","Other expenses or services")}
                                           </option>
                                         </Select>
                                       </Td>
@@ -11642,7 +11652,7 @@ const PurchasesPage: React.FC = () => {
                                               placeholder={
                                                 isServiceCompany
                                                   ? "Pilih Produk/Jasa"
-                                                  : "Select product"
+                                                  : localText("Pilih produk","Select product")
                                               }
                                               value={item.product_id}
                                               onChange={(e) => {
@@ -11695,7 +11705,7 @@ const PurchasesPage: React.FC = () => {
                                                 >
                                                   {isServiceCompany
                                                     ? `${p?.code} - ${p?.name}`
-                                                    : `${p?.id} - ${p?.name || p?.code}`}
+                                                    : `${p?.code || p?.id} - ${p?.name || p?.code}`}
                                                 </option>
                                               ))}
                                             </Select>
@@ -12014,16 +12024,14 @@ const PurchasesPage: React.FC = () => {
                                               fontWeight="semibold"
                                               color={inputTextColor}
                                             >
-                                              COA Belum Dipilih
+                                              {localText("Akun belum dipilih","No account selected")}
                                             </Text>
                                             <Text
                                               fontSize="xs"
                                               color={textSecondary}
                                               mt={1}
                                             >
-                                              COA dikosongkan saat create
-                                              purchase dan dapat dilengkapi oleh
-                                              role accounting/finance manager.
+                                              {localText("Staf akuntansi atau manajer keuangan dapat memilih akun setelah pembelian dibuat.","Accounting or the finance manager can assign the account after the purchase is created.")}
                                             </Text>
                                           </Box>
                                         )}
@@ -12096,7 +12104,7 @@ const PurchasesPage: React.FC = () => {
                                   fontWeight="medium"
                                   color={textPrimary}
                                 >
-                                  Total Items: {formData.items.length}
+                                  {localText("Jumlah baris","Total items")}: {formData.items.length}
                                 </Text>
                                 <Text
                                   fontSize="lg"
@@ -12135,8 +12143,7 @@ const PurchasesPage: React.FC = () => {
                               fontSize="xs"
                               color={helperTextColor}
                             >
-                              📌 Tambahkan minimal 1 item pembelian. Semua field
-                              harus diisi dengan benar.
+                              {localText("📌 Tambahkan minimal satu barang dan lengkapi semua kolom wajib.","📌 Add at least one item and complete the required fields.")}
                             </FormHelperText>
                           </FormControl>
                         </CardBody>
@@ -12172,7 +12179,7 @@ const PurchasesPage: React.FC = () => {
                               fontWeight="semibold"
                               color={textPrimary}
                             >
-                              💰 Tax Configuration
+                              {localText("💰 Pengaturan pajak","💰 Tax Configuration")}
                             </Text>
                           </CardHeader>
                           <CardBody pt={0}>
@@ -12185,11 +12192,11 @@ const PurchasesPage: React.FC = () => {
                                   color={statColors.green}
                                   mb={3}
                               >
-                                ➕ Tax Additions (Penambahan)
+                                {localText("➕ Penambahan pajak","➕ Tax additions")}
                               </Text>
                               <FormControl mb={4}>
                                 <FormLabel fontSize="sm">
-                                  Perlakuan PPN
+                                  {localText("Perlakuan PPN","VAT treatment")}
                                 </FormLabel>
                                 <Select
                                   value={formData.vat_treatment}
@@ -12228,11 +12235,11 @@ const PurchasesPage: React.FC = () => {
                                   _focusVisible={fieldFocusStyles}
                                 >
                                   <option value="STANDARD">
-                                    PPN standar dari seluruh subtotal
+                                    {localText("PPN standar dari seluruh subtotal","Standard VAT on the full subtotal")}
                                   </option>
-                                  <option value="NONE">Tanpa PPN</option>
+                                  <option value="NONE">{localText("Tanpa PPN","No VAT")}</option>
                                   <option value="COMPONENT_DPP_NILAI_LAIN">
-                                    PPN berdasarkan komponen / DPP Nilai Lain
+                                    {localText("PPN berdasarkan komponen / DPP Nilai Lain","VAT by component or alternative tax base")}
                                   </option>
                                 </Select>
                               </FormControl>
@@ -12242,7 +12249,7 @@ const PurchasesPage: React.FC = () => {
                                 >
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      PPN Rate (%)
+                                      {localText("Tarif PPN (%)","VAT rate (%)")}
                                     </FormLabel>
                                     <NumberInput
                                       value={formData.ppn_rate}
@@ -12277,13 +12284,13 @@ const PurchasesPage: React.FC = () => {
                                       fontSize="xs"
                                       color={helperTextColor}
                                     >
-                                      Pajak Pertambahan Nilai (default 11%)
+                                      {localText("Pajak Pertambahan Nilai","Value added tax")}
                                     </FormHelperText>
                                   </FormControl>
 
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      Other Tax Additions (%)
+                                      {localText("Tambahan pajak lain (%)","Other Tax Additions (%)")}
                                     </FormLabel>
                                     <NumberInput
                                       value={formData.other_tax_additions}
@@ -12320,13 +12327,13 @@ const PurchasesPage: React.FC = () => {
                                       fontSize="xs"
                                       color={helperTextColor}
                                     >
-                                      Pajak tambahan lainnya (opsional)
+                                      {localText("Pajak tambahan lainnya (opsional)","Additional taxes (optional)")}
                                     </FormHelperText>
                                   </FormControl>
 
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      Freight / Biaya Pengiriman
+                                      {localText("Biaya pengiriman","Freight")}
                                     </FormLabel>
                                     <CurrencyInput
                                       value={
@@ -12346,13 +12353,13 @@ const PurchasesPage: React.FC = () => {
                                     fontSize="xs"
                                     color={helperTextColor}
                                   >
-                                    Dikapitalisasi ke inventory valuation/HPP.
+                                    {localText("Dimasukkan ke nilai persediaan atau HPP.","Included in inventory valuation or cost of goods sold.")}
                                   </FormHelperText>
                                 </FormControl>
 
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      Biaya Lain-lain
+                                      {localText("Biaya lain-lain","Other costs")}
                                     </FormLabel>
                                     <CurrencyInput
                                       value={
@@ -12374,14 +12381,13 @@ const PurchasesPage: React.FC = () => {
                                       fontSize="xs"
                                       color={helperTextColor}
                                     >
-                                      Contoh: materai, admin bank, biaya tambahan
-                                      non-pengiriman.
+                                      {localText("Misalnya meterai dan biaya bank. Masukkan ongkir secara terpisah.","For example, stamp duty and bank fees. Enter freight separately.")}
                                     </FormHelperText>
                                   </FormControl>
 
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      Keterangan Biaya Lain-lain
+                                      {localText("Keterangan biaya lain-lain","Other cost description")}
                                     </FormLabel>
                                     <Input
                                       value={formData.other_cost_description}
@@ -12392,7 +12398,7 @@ const PurchasesPage: React.FC = () => {
                                             e.target.value,
                                         })
                                       }
-                                      placeholder="Contoh: Biaya materai"
+                                      placeholder={localText("Misalnya biaya meterai","For example, stamp duty")}
                                       size="sm"
                                       bg={inputBg}
                                       color={inputTextColor}
@@ -12408,7 +12414,7 @@ const PurchasesPage: React.FC = () => {
                                   {canSelectAccountFromCOA && (
                                     <FormControl>
                                       <FormLabel fontSize="sm">
-                                        Akun Biaya Lain-lain
+                                        {localText("Akun biaya lain-lain","Other cost account")}
                                       </FormLabel>
                                       <Select
                                         value={formData.other_cost_account_id}
@@ -12463,12 +12469,12 @@ const PurchasesPage: React.FC = () => {
                                   color={statColors.red}
                                   mb={3}
                                 >
-                                  ➖ Tax Deductions (Pemotongan)
+                                  {localText("➖ Pemotongan pajak","➖ Tax deductions")}
                                 </Text>
                                 <SimpleGrid columns={3} spacing={4}>
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      PPh 21 Rate (%)
+                                      {localText("Tarif PPh 21 (%)","PPh 21 rate (%)")}
                                     </FormLabel>
                                     <NumberInput
                                       value={formData.pph21_rate}
@@ -12505,14 +12511,13 @@ const PurchasesPage: React.FC = () => {
                                       fontSize="xs"
                                       color={helperTextColor}
                                     >
-                                      PPh 21: 2% jasa konstruksi, 15%
-                                      dividen/bunga
+                                      {localText("Isi tarif PPh 21 jika berlaku.","Enter the PPh 21 rate if applicable.")}
                                     </FormHelperText>
                                   </FormControl>
 
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      PPh 23 Rate (%)
+                                      {localText("Tarif PPh 23 (%)","PPh 23 rate (%)")}
                                     </FormLabel>
                                     <NumberInput
                                       value={formData.pph23_rate}
@@ -12549,14 +12554,13 @@ const PurchasesPage: React.FC = () => {
                                       fontSize="xs"
                                       color={helperTextColor}
                                     >
-                                      PPh 23: 2% jasa umum, 15%
-                                      dividen/bunga/royalti
+                                      {localText("Isi tarif PPh 23 jika berlaku.","Enter the PPh 23 rate if applicable.")}
                                     </FormHelperText>
                                   </FormControl>
 
                                   <FormControl>
                                     <FormLabel fontSize="sm">
-                                      Other Tax Deductions (%)
+                                      {localText("Potongan pajak lain (%)","Other Tax Deductions (%)")}
                                     </FormLabel>
                                     <NumberInput
                                       value={formData.other_tax_deductions}
@@ -12593,7 +12597,7 @@ const PurchasesPage: React.FC = () => {
                                       fontSize="xs"
                                       color={helperTextColor}
                                     >
-                                      Potongan pajak lainnya (opsional)
+                                      {localText("Potongan pajak lainnya (opsional)","Other tax deductions (optional)")}
                                     </FormHelperText>
                                   </FormControl>
                                 </SimpleGrid>
@@ -12615,7 +12619,7 @@ const PurchasesPage: React.FC = () => {
                                       fontWeight="semibold"
                                       color={textPrimary}
                                     >
-                                      Tax Summary:
+                                      {localText("Ringkasan pajak","Tax Summary:")}
                                     </Text>
                                     {(() => {
                                       const subtotal = formData.items.reduce(
@@ -12710,13 +12714,13 @@ const PurchasesPage: React.FC = () => {
                                               {formatCurrency(subtotal)}
                                             </Text>
                                             <Text color={textSecondary}>
-                                              Discount ({formData.discount}%): -
+                                              {localText("Diskon","Discount")} ({formData.discount}%): -
                                               {formatCurrency(
                                                 subtotal * discount,
                                               )}
                                             </Text>
                                             <Text color={textSecondary}>
-                                              After Discount:{" "}
+                                              {localText("Setelah diskon","After discount")}:{" "}
                                               {formatCurrency(
                                                 discountedSubtotal,
                                               )}
@@ -12725,7 +12729,7 @@ const PurchasesPage: React.FC = () => {
                                               color={statColors.blue}
                                               fontWeight="semibold"
                                             >
-                                              Harga Item sebelum PPh:{" "}
+                                              {localText("Nilai barang sebelum PPh","Items before withholding")}:{" "}
                                               {formatCurrency(
                                                 discountedSubtotal,
                                               )}
@@ -12737,7 +12741,7 @@ const PurchasesPage: React.FC = () => {
                                               {formData.vat_treatment ===
                                               "COMPONENT_DPP_NILAI_LAIN"
                                                 ? "+ PPN berdasarkan komponen: "
-                                                : `+ PPN (${formData.ppn_rate}%): `}
+                                                : `+ ${localText("PPN", "VAT")} (${formData.ppn_rate}%): `}
                                               {formatCurrency(ppnAmount)}
                                             </Text>
                                             {parseFloat(
@@ -12797,11 +12801,11 @@ const PurchasesPage: React.FC = () => {
                                               </Text>
                                             )}
                                             <Text color={textSecondary}>
-                                              Tagihan sebelum PPh:{" "}
+                                              {localText("Tagihan sebelum PPh","Invoice before withholding")}:{" "}
                                               {formatCurrency(grossBeforePPh)}
                                             </Text>
                                             <Text color={statColors.red}>
-                                              Amount PPh dipotong: -
+                                              {localText("Potongan PPh","Income tax withheld")}: -
                                               {formatCurrency(totalDeductions)}
                                             </Text>
                                             <Text
@@ -12811,7 +12815,7 @@ const PurchasesPage: React.FC = () => {
                                               borderColor={borderColor}
                                               pt={1}
                                             >
-                                              Net Payment Vendor:{" "}
+                                              {localText("Pembayaran bersih ke pemasok","Net supplier payment")}:{" "}
                                               {formatCurrency(finalTotal)}
                                             </Text>
                                           </VStack>
@@ -12835,14 +12839,14 @@ const PurchasesPage: React.FC = () => {
                               fontWeight="semibold"
                               color={textPrimary}
                             >
-                              💳 Payment Method
+                              {localText("💳 Metode pembayaran","💳 Payment Method")}
                             </Text>
                           </CardHeader>
                           <CardBody pt={0}>
                             <SimpleGrid columns={2} spacing={4}>
                               <FormControl isRequired>
                                 <FormLabel fontSize="sm" fontWeight="medium">
-                                  Payment Method
+                                  {localText("Metode pembayaran","Payment Method")}
                                 </FormLabel>
                                 <Select
                                   value={formData.payment_method}
@@ -12856,23 +12860,23 @@ const PurchasesPage: React.FC = () => {
                                   }}
                                   size="sm"
                                 >
-                                  <option value="CREDIT">Credit</option>
-                                  <option value="CASH">Cash</option>
+                                  <option value="CREDIT">{localText("Kredit","Credit")}</option>
+                                  <option value="CASH">{localText("Tunai","Cash")}</option>
                                   <option value="BANK_TRANSFER">
-                                    Bank Transfer
+                                    {localText("Transfer bank","Bank Transfer")}
                                   </option>
-                                  <option value="CHECK">Check</option>
+                                  <option value="CHECK">{localText("Cek","Check")}</option>
                                 </Select>
                                 <FormHelperText fontSize="xs">
                                   {formData.payment_method === "CREDIT" &&
-                                    "Purchase on credit - payment due later"}
+                                    localText("Pembelian kredit dibayar sesuai jatuh tempo","Purchase on credit - payment due later")}
                                   {formData.payment_method === "CASH" &&
-                                    "Direct cash payment"}
+                                    localText("Pembayaran tunai langsung","Direct cash payment")}
                                   {formData.payment_method ===
                                     "BANK_TRANSFER" &&
-                                    "Electronic bank transfer"}
+                                    localText("Transfer antarbank","Electronic bank transfer")}
                                   {formData.payment_method === "CHECK" &&
-                                    "Payment by check"}
+                                    localText("Pembayaran dengan cek","Payment by check")}
                                 </FormHelperText>
                               </FormControl>
 
@@ -12881,8 +12885,8 @@ const PurchasesPage: React.FC = () => {
                                 <FormControl isRequired>
                                   <FormLabel fontSize="sm" fontWeight="medium">
                                     {formData.payment_method === "CASH"
-                                      ? "Cash Account"
-                                      : "Bank Account"}
+                                      ? localText("Akun kas","Cash Account")
+                                      : localText("Rekening bank","Bank Account")}
                                   </FormLabel>
                                   <Select
                                     value={formData.bank_account_id}
@@ -12896,10 +12900,10 @@ const PurchasesPage: React.FC = () => {
                                     disabled={loadingBankAccounts}
                                     placeholder={
                                       loadingBankAccounts
-                                        ? "Loading accounts..."
+                                        ? localText("Memuat akun...","Loading accounts...")
                                         : formData.payment_method === "CASH"
-                                          ? "Select cash account"
-                                          : "Select bank account"
+                                          ? localText("Pilih akun kas","Select cash account")
+                                          : localText("Pilih rekening bank","Select bank account")
                                     }
                                   >
                                     {bankAccounts
@@ -12941,7 +12945,7 @@ const PurchasesPage: React.FC = () => {
                                   isRequired={canSelectAccountFromCOA}
                                 >
                                   <FormLabel fontSize="sm" fontWeight="medium">
-                                    Liability Account
+                                    {localText("Akun utang","Liability Account")}
                                   </FormLabel>
                                   {canSelectAccountFromCOA ? (
                                     <Select
@@ -12956,8 +12960,8 @@ const PurchasesPage: React.FC = () => {
                                       disabled={loadingCreditAccounts}
                                       placeholder={
                                         loadingCreditAccounts
-                                          ? "Loading accounts..."
-                                          : "Select liability account"
+                                          ? localText("Memuat akun...","Loading accounts...")
+                                          : localText("Pilih akun utang","Select liability account")
                                       }
                                     >
                                       {creditAccounts.map((account) => (
@@ -12978,18 +12982,17 @@ const PurchasesPage: React.FC = () => {
                                       bg={inputBg}
                                     >
                                       <Text fontSize="xs" fontWeight="semibold">
-                                        COA Liability Belum Dipilih
+                                        {localText("Akun utang belum dipilih","No liability account selected")}
                                       </Text>
                                       <Text fontSize="xs" color={textSecondary}>
-                                        GL/COA akan dilengkapi Accounting setelah
-                                        approval Finance Manager.
+                                        {localText("Staf akuntansi akan memilih akun setelah manajer keuangan memberikan persetujuan.","Accounting will assign the account after finance manager approval.")}
                                       </Text>
                                     </Box>
                                   )}
                                   <FormHelperText fontSize="xs">
                                     {canSelectAccountFromCOA
-                                      ? "Required: Select liability account for tracking credit purchases"
-                                      : "COA liability dikosongkan dan akan dilengkapi oleh Accounting sebelum final approval."}
+                                      ? localText("Pilih akun utang untuk mencatat pembelian kredit","Required: Select liability account for tracking credit purchases")
+                                      : localText("Akun harus terisi sebelum persetujuan akhir.","An account is required before final approval.")}
                                   </FormHelperText>
                                 </FormControl>
                               )}
@@ -13002,7 +13005,7 @@ const PurchasesPage: React.FC = () => {
                               formData.payment_method !== "CASH" && (
                                 <FormControl mt={4}>
                                   <FormLabel fontSize="sm" fontWeight="medium">
-                                    Payment Reference
+                                    {localText("Referensi pembayaran","Payment Reference")}
                                   </FormLabel>
                                   <Input
                                     value={formData.payment_reference}
@@ -13014,16 +13017,16 @@ const PurchasesPage: React.FC = () => {
                                     }
                                     placeholder={
                                       formData.payment_method === "CHECK"
-                                        ? "Check number"
+                                        ? localText("Nomor cek","Check number")
                                         : formData.payment_method ===
                                             "BANK_TRANSFER"
-                                          ? "Transaction ID or reference number"
-                                          : "Payment reference number"
+                                          ? localText("ID transaksi atau nomor referensi","Transaction ID or reference number")
+                                          : localText("Nomor referensi pembayaran","Payment reference number")
                                     }
                                     size="sm"
                                   />
                                   <FormHelperText fontSize="xs">
-                                    Optional reference for tracking this payment
+                                    {localText("Referensi opsional untuk melacak pembayaran ini","Optional reference for tracking this payment")}
                                   </FormHelperText>
                                 </FormControl>
                               )}
@@ -13036,10 +13039,10 @@ const PurchasesPage: React.FC = () => {
                   <ModalFooter>
                     <HStack spacing={3}>
                       <Button variant="ghost" onClick={onCreateClose}>
-                        Cancel
+                        {localText("Batal","Cancel")}
                       </Button>
                       <Button colorScheme="blue" onClick={handleSave}>
-                        Create Purchase
+                        {localText("Buat pembelian","Create Purchase")}
                       </Button>
                     </HStack>
                   </ModalFooter>
@@ -13214,7 +13217,7 @@ const PurchasesPage: React.FC = () => {
                       </FormControl>
 
                       <FormControl>
-                        <FormLabel fontSize="sm">Notes</FormLabel>
+                        <FormLabel fontSize="sm">{localText("Catatan","Notes")}</FormLabel>
                         <Textarea
                           size="sm"
                           placeholder="Additional notes (optional)"
@@ -13250,7 +13253,7 @@ const PurchasesPage: React.FC = () => {
                         }}
                         disabled={savingVendor}
                       >
-                        Cancel
+                        {localText("Batal","Cancel")}
                       </Button>
                       <Button
                         colorScheme="green"
@@ -13415,7 +13418,7 @@ const PurchasesPage: React.FC = () => {
                         }}
                         flex={1}
                       >
-                        Cancel
+                        {localText("Batal","Cancel")}
                       </Button>
                       <Button
                         colorScheme="blue"
@@ -13452,7 +13455,7 @@ const PurchasesPage: React.FC = () => {
                         fontWeight="bold"
                         color={statColors.green}
                       >
-                        Create Goods Receipt - {selectedPurchase?.code}
+                        {localText("Catat penerimaan barang","Create goods receipt")} · {selectedPurchase?.code}
                       </Text>
                     </HStack>
                   </ModalHeader>
@@ -13466,21 +13469,21 @@ const PurchasesPage: React.FC = () => {
                             <SimpleGrid columns={3} spacing={4}>
                               <FormControl>
                                 <FormLabel fontSize="sm">
-                                  Purchase Code
+                                  {localText("Kode pembelian","Purchase Code")}
                                 </FormLabel>
                                 <Text fontWeight="medium">
                                   {selectedPurchase.code}
                                 </Text>
                               </FormControl>
                               <FormControl>
-                                <FormLabel fontSize="sm">Vendor</FormLabel>
+                                <FormLabel fontSize="sm">{localText("Pemasok","Vendor")}</FormLabel>
                                 <Text fontWeight="medium">
                                   {selectedPurchase.vendor?.name || "N/A"}
                                 </Text>
                               </FormControl>
                               <FormControl>
                                 <FormLabel fontSize="sm">
-                                  Total Amount
+                                  {localText("Jumlah total","Total Amount")}
                                 </FormLabel>
                                 <Text fontWeight="medium" color="green.500">
                                   {formatCurrency(
@@ -13495,7 +13498,7 @@ const PurchasesPage: React.FC = () => {
                         {/* Receipt Details */}
                         <SimpleGrid columns={2} spacing={4}>
                           <FormControl isRequired>
-                            <FormLabel fontSize="sm">Received Date</FormLabel>
+                            <FormLabel fontSize="sm">{localText("Tanggal penerimaan","Received Date")}</FormLabel>
                             <Input
                               type="date"
                               size="sm"
@@ -13509,10 +13512,10 @@ const PurchasesPage: React.FC = () => {
                             />
                           </FormControl>
                           <FormControl>
-                            <FormLabel fontSize="sm">Receipt Notes</FormLabel>
+                            <FormLabel fontSize="sm">{localText("Catatan penerimaan","Receipt Notes")}</FormLabel>
                             <Input
                               size="sm"
-                              placeholder="General notes for this receipt"
+                              placeholder={localText("Catatan umum penerimaan","General notes for this receipt")}
                               value={receiptFormData.notes}
                               onChange={(e) =>
                                 setReceiptFormData({
@@ -13526,21 +13529,21 @@ const PurchasesPage: React.FC = () => {
 
                         {/* Receipt Items */}
                         <FormControl>
-                          <FormLabel fontSize="sm">Receipt Items</FormLabel>
+                          <FormLabel fontSize="sm">{localText("Barang diterima","Receipt Items")}</FormLabel>
                           <TableContainer>
                             <Table size="sm" bg={tableBg}>
                               <Thead bg={tableHeaderBg}>
                                 <Tr>
-                                  <Th fontSize="xs">Product</Th>
+                                  <Th fontSize="xs">{localText("Produk","Product")}</Th>
                                   <Th fontSize="xs" isNumeric>
-                                    Ordered Qty
+                                    {localText("Dipesan","Ordered Qty")}
                                   </Th>
                                   <Th fontSize="xs" isNumeric>
-                                    Received Qty
+                                    {localText("Diterima","Received Qty")}
                                   </Th>
-                                  <Th fontSize="xs">Condition</Th>
-                                  <Th fontSize="xs">Serial Number</Th>
-                                  <Th fontSize="xs">Notes</Th>
+                                  <Th fontSize="xs">{localText("Kondisi","Condition")}</Th>
+                                  <Th fontSize="xs">{localText("Nomor seri","Serial Number")}</Th>
+                                  <Th fontSize="xs">{localText("Catatan","Notes")}</Th>
                                 </Tr>
                               </Thead>
                               <Tbody>
@@ -13628,12 +13631,12 @@ const PurchasesPage: React.FC = () => {
                                               });
                                             }}
                                           >
-                                            <option value="GOOD">Good</option>
+                                            <option value="GOOD">{localText("Baik","Good")}</option>
                                             <option value="DAMAGED">
-                                              Damaged
+                                              {localText("Rusak","Damaged")}
                                             </option>
                                             <option value="DEFECTIVE">
-                                              Defective
+                                              {localText("Cacat","Defective")}
                                             </option>
                                           </Select>
                                         </Td>
@@ -13641,7 +13644,7 @@ const PurchasesPage: React.FC = () => {
                                         <Td>
                                           <Input
                                             size="sm"
-                                            placeholder="Serial/Chassis number"
+                                            placeholder={localText("Nomor seri atau rangka","Serial/Chassis number")}
                                             value={
                                               receiptItem.serial_number || ""
                                             }
@@ -13663,7 +13666,7 @@ const PurchasesPage: React.FC = () => {
                                         <Td>
                                           <Input
                                             size="sm"
-                                            placeholder="Item notes"
+                                            placeholder={localText("Catatan barang","Item notes")}
                                             value={receiptItem.notes}
                                             onChange={(e) => {
                                               const newItems = [
@@ -13691,18 +13694,10 @@ const PurchasesPage: React.FC = () => {
                           <AlertIcon />
                           <VStack align="start" spacing={1}>
                             <AlertTitle fontSize="sm">
-                              Receipt Information
+                              {localText("Informasi penerimaan","Receipt Information")}
                             </AlertTitle>
                             <AlertDescription fontSize="xs">
-                              • Creating this receipt will mark the purchase as
-                              COMPLETED if all items are fully received.
-                              <br />
-                              • Stock quantities were already updated when the
-                              purchase was approved.
-                              <br />• Aset tetap (fixed assets) otomatis
-                              tercatat saat purchase di-approve. Cek halaman
-                              Assets untuk mengatur masa manfaat dan
-                              mengaktifkan depresiasi.
+                              {localText("Stok dan aset tetap tercatat saat pembelian disetujui. Penerimaan mengonfirmasi jumlah barang yang tiba. Atur penyusutan di menu Aset.","Approval records stock and fixed assets. This receipt confirms delivered quantities. Set depreciation under Assets.")}
                             </AlertDescription>
                           </VStack>
                         </Alert>
@@ -13726,7 +13721,7 @@ const PurchasesPage: React.FC = () => {
                         disabled={savingReceipt}
                         flex={1}
                       >
-                        Cancel
+                        {localText("Batal","Cancel")}
                       </Button>
                       <Button
                         colorScheme="green"
@@ -13736,7 +13731,7 @@ const PurchasesPage: React.FC = () => {
                         flex={1}
                         leftIcon={<FiPackage />}
                       >
-                        Create Receipt
+                        {localText("Catat penerimaan","Create Receipt")}
                       </Button>
                     </HStack>
                   </ModalFooter>
@@ -13756,10 +13751,10 @@ const PurchasesPage: React.FC = () => {
                       <Icon as={FiPackage} />
                       <VStack align="start" spacing={0}>
                         <Text fontWeight="bold">
-                          Receipts for {selectedPurchaseForReceipts?.code}
+                          {localText("Penerimaan untuk","Receipts for")} {selectedPurchaseForReceipts?.code}
                         </Text>
-                        <Text fontSize="sm" color="gray.600">
-                          Vendor: {selectedPurchaseForReceipts?.vendor?.name}
+                        <Text fontSize="sm" opacity={0.8}>
+                          {localText("Pemasok","Vendor")} · {selectedPurchaseForReceipts?.vendor?.name}
                         </Text>
                       </VStack>
                     </HStack>
@@ -13769,7 +13764,7 @@ const PurchasesPage: React.FC = () => {
                     {loadingReceipts ? (
                       <VStack spacing={4}>
                         <Spinner size="lg" />
-                        <Text>Loading receipts...</Text>
+                        <Text>{localText("Memuat penerimaan...","Loading receipts...")}</Text>
                       </VStack>
                     ) : (
                       <Box>
@@ -13777,7 +13772,7 @@ const PurchasesPage: React.FC = () => {
                           <Alert status="info">
                             <AlertIcon />
                             <Text>
-                              No completed receipts found for this purchase.
+                              {localText("Belum ada penerimaan untuk pembelian ini.","No completed receipts found for this purchase.")}
                             </Text>
                           </Alert>
                         ) : (
@@ -13785,12 +13780,12 @@ const PurchasesPage: React.FC = () => {
                             <Table size="sm">
                               <Thead>
                                 <Tr>
-                                  <Th>Receipt #</Th>
-                                  <Th>Date</Th>
-                                  <Th>Received By</Th>
+                                  <Th>{localText("Nomor penerimaan","Receipt #")}</Th>
+                                  <Th>{localText("Tanggal","Date")}</Th>
+                                  <Th>{localText("Penerima","Received By")}</Th>
                                   <Th>Status</Th>
-                                  <Th>Items</Th>
-                                  <Th>Actions</Th>
+                                  <Th>{localText("Barang","Items")}</Th>
+                                  <Th>{localText("Aksi","Actions")}</Th>
                                 </Tr>
                               </Thead>
                               <Tbody>
@@ -13807,7 +13802,7 @@ const PurchasesPage: React.FC = () => {
                                           receipt.status,
                                         )}
                                       >
-                                        {receipt.status}
+                                        {receipt.status==="COMPLETE"?localText("Lengkap","Complete"):receipt.status==="PARTIAL"?localText("Sebagian","Partial"):receipt.status}
                                       </Badge>
                                     </Td>
                                     <Td>
@@ -13819,7 +13814,7 @@ const PurchasesPage: React.FC = () => {
                                     </Td>
                                     <Td>
                                       <IconButton
-                                        aria-label="Download Receipt PDF"
+                                        aria-label={localText("Unduh PDF penerimaan","Download Receipt PDF")}
                                         icon={<FiDownload />}
                                         size="sm"
                                         colorScheme="blue"
@@ -13830,7 +13825,7 @@ const PurchasesPage: React.FC = () => {
                                             receipt.receipt_number,
                                           )
                                         }
-                                        title="Download this receipt as PDF"
+                                        title={localText("Unduh penerimaan sebagai PDF","Download this receipt as PDF")}
                                       />
                                     </Td>
                                   </Tr>
@@ -13856,7 +13851,7 @@ const PurchasesPage: React.FC = () => {
                           }
                           flex={1}
                         >
-                          Download Receipts
+                          {localText("Unduh penerimaan","Download Receipts")}
                         </Button>
                       )}
                       <Button
@@ -13864,7 +13859,7 @@ const PurchasesPage: React.FC = () => {
                         onClick={onReceiptsClose}
                         flex={receipts.length > 0 ? 0 : 1}
                       >
-                        Close
+                        {localText("Tutup","Close")}
                       </Button>
                     </HStack>
                   </ModalFooter>
@@ -14066,7 +14061,7 @@ const PurchasesPage: React.FC = () => {
                       onClick={handleSubmitPurchasePPhPayment}
                       isLoading={savingPPhPayment}
                     >
-                      Bayar PPh
+                      {localText("Bayar PPh","Pay withholding tax")}
                     </Button>
                   </ModalFooter>
                 </ModalContent>
@@ -14204,7 +14199,7 @@ const PurchasesPage: React.FC = () => {
                           </Text>
                           <SimpleGrid columns={{ base: 1, md: 3 }} spacing={4}>
                             <FormControl>
-                              <FormLabel fontSize="sm">PPN Rate (%)</FormLabel>
+                              <FormLabel fontSize="sm">{localText("Tarif PPN (%)","VAT rate (%)")}</FormLabel>
                               <Input
                                 type="number"
                                 step="0.01"
@@ -14235,7 +14230,7 @@ const PurchasesPage: React.FC = () => {
                             </FormControl>
                             <FormControl>
                               <FormLabel fontSize="sm">
-                                Freight / Biaya Pengiriman
+                                {localText("Biaya pengiriman","Freight")}
                               </FormLabel>
                               <CurrencyInput
                                 value={
@@ -14255,7 +14250,7 @@ const PurchasesPage: React.FC = () => {
                             </FormControl>
                             <FormControl>
                               <FormLabel fontSize="sm">
-                                Biaya Lain-lain
+                                {localText("Biaya lain-lain","Other costs")}
                               </FormLabel>
                               <CurrencyInput
                                 value={
@@ -14276,7 +14271,7 @@ const PurchasesPage: React.FC = () => {
                             </FormControl>
                             <FormControl>
                               <FormLabel fontSize="sm">
-                                Keterangan Biaya Lain-lain
+                                {localText("Keterangan biaya lain-lain","Other cost description")}
                               </FormLabel>
                               <Input
                                 value={accountingCOAForm.other_cost_description}
@@ -14286,13 +14281,13 @@ const PurchasesPage: React.FC = () => {
                                     other_cost_description: e.target.value,
                                   }))
                                 }
-                                placeholder="Contoh: Biaya materai"
+                                placeholder={localText("Misalnya biaya meterai","For example, stamp duty")}
                               />
                             </FormControl>
                             {canSelectAccountFromCOA && (
                               <FormControl>
                                 <FormLabel fontSize="sm">
-                                  Akun Biaya Lain-lain
+                                  {localText("Akun biaya lain-lain","Other cost account")}
                                 </FormLabel>
                                 <SearchableSelect
                                   options={toSearchableCOAOptions(
@@ -14315,7 +14310,7 @@ const PurchasesPage: React.FC = () => {
                             )}
                             <FormControl>
                               <FormLabel fontSize="sm">
-                                PPh 21 Rate (%)
+                                {localText("Tarif PPh 21 (%)","PPh 21 rate (%)")}
                               </FormLabel>
                               <Input
                                 type="number"
@@ -14331,7 +14326,7 @@ const PurchasesPage: React.FC = () => {
                             </FormControl>
                             <FormControl>
                               <FormLabel fontSize="sm">
-                                PPh 23 Rate (%)
+                                {localText("Tarif PPh 23 (%)","PPh 23 rate (%)")}
                               </FormLabel>
                               <Input
                                 type="number"
@@ -14558,7 +14553,7 @@ const PurchasesPage: React.FC = () => {
                             <Thead bg={tableHeaderBg}>
                               <Tr>
                                 <Th>Item</Th>
-                                <Th isNumeric>Qty</Th>
+                                <Th isNumeric>{localText("Jumlah","Qty")}</Th>
                                 <Th isNumeric>Total</Th>
                                 <Th minW="320px">Akun Beban/Aset (Debit)</Th>
                               </Tr>
@@ -14741,7 +14736,7 @@ const PurchasesPage: React.FC = () => {
                               <Tr>
                                 <Th fontSize="xs">Produk</Th>
                                 <Th fontSize="xs" isNumeric>
-                                  Qty
+                                  {localText("Jumlah","Qty")}
                                 </Th>
                                 <Th fontSize="xs" isNumeric>
                                   Harga Satuan
@@ -14812,7 +14807,7 @@ const PurchasesPage: React.FC = () => {
                         </Text>
                         <SimpleGrid columns={{ base: 1, md: 3 }} spacing={4}>
                           <FormControl>
-                            <FormLabel fontSize="sm">PPN Rate (%)</FormLabel>
+                            <FormLabel fontSize="sm">{localText("Tarif PPN (%)","VAT rate (%)")}</FormLabel>
                             <Input
                               type="number"
                               step="0.01"
@@ -14856,7 +14851,7 @@ const PurchasesPage: React.FC = () => {
                           </FormControl>
                           <FormControl>
                             <FormLabel fontSize="sm">
-                              Freight / Biaya Pengiriman
+                              {localText("Biaya pengiriman","Freight")}
                             </FormLabel>
                             <CurrencyInput
                               value={
@@ -14878,7 +14873,7 @@ const PurchasesPage: React.FC = () => {
                             </FormHelperText>
                           </FormControl>
                           <FormControl>
-                            <FormLabel fontSize="sm">Biaya Lain-lain</FormLabel>
+                            <FormLabel fontSize="sm">{localText("Biaya lain-lain","Other costs")}</FormLabel>
                             <CurrencyInput
                               value={
                                 parseFloat(financeTaxForm.other_cost_amount) ||
@@ -14895,13 +14890,12 @@ const PurchasesPage: React.FC = () => {
                               min={0}
                             />
                             <FormHelperText fontSize="xs">
-                              Contoh: materai, admin bank, biaya tambahan
-                              non-pengiriman.
+                              {localText("Misalnya meterai dan biaya bank. Masukkan ongkir secara terpisah.","For example, stamp duty and bank fees. Enter freight separately.")}
                             </FormHelperText>
                           </FormControl>
                           <FormControl>
                             <FormLabel fontSize="sm">
-                              Keterangan Biaya Lain-lain
+                              {localText("Keterangan biaya lain-lain","Other cost description")}
                             </FormLabel>
                             <Input
                               value={financeTaxForm.other_cost_description}
@@ -14911,7 +14905,7 @@ const PurchasesPage: React.FC = () => {
                                   other_cost_description: e.target.value,
                                 }))
                               }
-                              placeholder="Contoh: Biaya materai"
+                              placeholder={localText("Misalnya biaya meterai","For example, stamp duty")}
                               _hover={{ borderColor: inputHoverBorder }}
                               _focus={{
                                 borderColor: inputFocusBorder,
@@ -14922,7 +14916,7 @@ const PurchasesPage: React.FC = () => {
                           {canSelectAccountFromCOA && (
                             <FormControl>
                               <FormLabel fontSize="sm">
-                                Akun Biaya Lain-lain
+                                {localText("Akun biaya lain-lain","Other cost account")}
                               </FormLabel>
                               <Select
                                 value={financeTaxForm.other_cost_account_id}
@@ -14950,7 +14944,7 @@ const PurchasesPage: React.FC = () => {
                             </FormControl>
                           )}
                           <FormControl>
-                            <FormLabel fontSize="sm">PPh 21 Rate (%)</FormLabel>
+                            <FormLabel fontSize="sm">{localText("Tarif PPh 21 (%)","PPh 21 rate (%)")}</FormLabel>
                             <Input
                               type="number"
                               step="0.01"
@@ -14969,7 +14963,7 @@ const PurchasesPage: React.FC = () => {
                             />
                           </FormControl>
                           <FormControl>
-                            <FormLabel fontSize="sm">PPh 23 Rate (%)</FormLabel>
+                            <FormLabel fontSize="sm">{localText("Tarif PPh 23 (%)","PPh 23 rate (%)")}</FormLabel>
                             <Input
                               type="number"
                               step="0.01"

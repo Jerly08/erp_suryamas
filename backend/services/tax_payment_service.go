@@ -3,7 +3,7 @@ package services
 import (
 	"fmt"
 	"log"
-	"strconv"
+
 	"strings"
 	"time"
 
@@ -123,15 +123,9 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 	// Calculate PPN Terutang (PPN yang harus dibayar) using decimal for precision
 	// PPN Terutang = PPN Keluaran - PPN Masukan
 	//
-	// ⚠️ IMPORTANT: PPN Masukan can be configured either as a standard asset account
-	// or an older contra-liability account in legacy data. We use Abs() so the
-	// remittance calculation follows the configured account without depending on
-	// legacy account-type sign conventions.
-	//
-	// ⚠️ CRITICAL: All amounts use decimal.Decimal to avoid floating-point rounding
-	// errors that cause unbalanced journal entries (e.g., 0.04 difference).
-	ppnMasukanDec := ppnMasukanSignedBalance.Abs()
-	ppnKeluaranDec := ppnKeluaranSignedBalance.Abs()
+	// Preserve the direction of returns posted after a previous settlement.
+	ppnMasukanDec := vatSigned("INPUT", ppnMasukanAccount.Type, ppnMasukanSignedBalance)
+	ppnKeluaranDec := vatSigned("OUTPUT", ppnKeluaranAccount.Type, ppnKeluaranSignedBalance)
 	ppnTerutangDec := ppnKeluaranDec.Sub(ppnMasukanDec)
 
 	log.Printf("📊 Calculated PPN Terutang: %s (Keluaran: %s [raw: %.2f] - Masukan: %s [raw: %.2f])",
@@ -172,7 +166,11 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 	}
 
 	// Generate payment code for PPN remittance
-	code := s.generatePaymentCode("SETOR-PPN", tx)
+	code, err := nextDocumentCode(tx, "payments", "code", "SETOR-PPN-"+req.Date.In(documentZone).Format("0601")+"-")
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
 
 	// Contact 1 may be a customer. Keep remittances separate from customer
 	// activity and create the government payee only with the first payment.
@@ -252,6 +250,12 @@ func (s *TaxPaymentService) CreatePPNPayment(req CreatePPNPaymentRequest, userID
 		})
 	}
 
+	if ppnMasukanCreditDec.IsNegative() {
+		journalLines = append(journalLines, JournalLineRequest{AccountID: uint64(ppnMasukanAccount.ID), Description: "Koreksi PPN masukan · " + payment.Code, DebitAmount: ppnMasukanCreditDec.Neg()})
+	}
+	if ppnKeluaranDebitDec.IsNegative() {
+		journalLines = append(journalLines, JournalLineRequest{AccountID: uint64(ppnKeluaranAccount.ID), Description: "Koreksi PPN keluaran · " + payment.Code, CreditAmount: ppnKeluaranDebitDec.Neg()})
+	}
 	// Credit Cash/Bank (pembayaran neto) - exact balancing amount
 	journalLines = append(journalLines, JournalLineRequest{
 		AccountID:    uint64(cashBank.AccountID),
@@ -374,37 +378,6 @@ func validateRemittanceBalance(tx *gorm.DB, bank *models.CashBank) error {
 		return fmt.Errorf("saldo bank, mutasi dan buku besar belum cocok untuk %s. Periksa saldo awal dan rekonsiliasi sebelum menyetor PPN", bank.Code)
 	}
 	return nil
-}
-
-// generatePaymentCode generates unique payment code with prefix
-func (s *TaxPaymentService) generatePaymentCode(prefix string, tx *gorm.DB) string {
-	now := time.Now()
-	yearMonth := now.Format("0601") // YYMM format
-
-	// Get last sequence for this month
-	var lastPayment models.Payment
-	pattern := fmt.Sprintf("%s-%s-%%", prefix, yearMonth)
-
-	err := tx.Where("code LIKE ?", pattern).Order("code DESC").First(&lastPayment).Error
-
-	sequence := 1
-	if err == nil && lastPayment.Code != "" {
-		// Extract sequence from last code more reliably
-		// Expected format: PREFIX-YYMM-NNNN
-		// Example: SETOR-PPN-2511-0001
-		parts := strings.Split(lastPayment.Code, "-")
-		if len(parts) >= 3 {
-			// Last part should be the sequence number
-			lastPart := parts[len(parts)-1]
-			if lastSeq, err := strconv.Atoi(lastPart); err == nil {
-				sequence = lastSeq + 1
-			}
-		}
-	}
-
-	// Format: PREFIX-YYMM-NNNN (max 30 chars)
-	// Example: SETOR-PPN-2511-0001 (20 chars for SETOR-PPN)
-	return fmt.Sprintf("%s-%s-%04d", prefix, yearMonth, sequence)
 }
 
 // GetPPNPaymentsByType retrieves PPN payments filtered by type
@@ -546,18 +519,16 @@ func (s *TaxPaymentService) GetPPNBalance(ppnType string) (float64, error) {
 		return 0, err
 	}
 
-	// ⚠️ IMPORTANT: Always return absolute value of balance.
-	// PPN Masukan can be asset-based in the current configuration or negative in
-	// older contra-liability setups. Consumers expect the recoverable/owed amount
-	// as a positive number.
 	resolvedBalance, err := s.resolveTaxAccountBalance(nil, account)
 	if err != nil {
 		return 0, err
 	}
 
-	absBalance := resolvedBalance.Abs().InexactFloat64()
-	log.Printf("📊 PPN %s Balance: %.2f (raw: %.2f, Account: %s - %s, Type: %s)",
-		ppnType, absBalance, resolvedBalance.InexactFloat64(), account.Code, account.Name, account.Type)
-
-	return absBalance, nil
+	return vatSigned(ppnType, account.Type, resolvedBalance).InexactFloat64(), nil
+}
+func vatSigned(side, kind string, v decimal.Decimal) decimal.Decimal {
+	if (side == "INPUT" && kind == "LIABILITY") || (side == "OUTPUT" && kind == "ASSET") {
+		return v.Neg()
+	}
+	return v
 }

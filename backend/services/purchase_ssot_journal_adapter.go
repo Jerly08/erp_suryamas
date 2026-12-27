@@ -136,13 +136,30 @@ func (adapter *PurchaseSSOTJournalAdapter) GetPurchaseRelatedJournalEntries(
 		return nil, fmt.Errorf("failed to get purchase journals: %v", err)
 	}
 
-	// 2) PAYMENT journals (optional)
+	// PAYMENT source IDs normally identify payments, not purchases.
+	// Legacy direct postings use the purchase ID and explicitly name the PO.
 	if includePayments {
-		if err := collectEntries(models.SSOTSourceTypePayment); err != nil {
-			return nil, fmt.Errorf("failed to get purchase payment journals: %v", err)
+		var payments []models.SSOTJournalEntry
+		query := adapter.db.WithContext(ctx).Where("source_type IN ?", []string{models.SSOTSourceTypePayment, "PURCHASE_PAYMENT"})
+		allocated := adapter.db.Model(&models.PaymentAllocation{}).Select("payment_id").Where("bill_id = ?", purchaseID)
+		match := adapter.db.Where("source_id IN (?)", allocated)
+		for _, entry := range journalByID {
+			if entry.SourceCode != "" {
+				prefix := "Purchase Payment " + entry.SourceCode + " - "
+				match = match.Or("(source_id = ? AND (source_code = ? OR substr(description, 1, ?) = ?))", purchaseID, entry.SourceCode, len([]rune(prefix)), prefix)
+			}
+		}
+		if err := query.Where(match).Preload("Lines.Account").Find(&payments).Error; err != nil {
+			return nil, fmt.Errorf("failed to get purchase payment journals: %w", err)
+		}
+		for _, entry := range payments {
+			journalByID[entry.ID] = entry
 		}
 	}
 
+	if err := collectEntries("PURCHASE_RETURN"); err != nil {
+		return nil, err
+	}
 	// 3) ADJUSTMENT journals tied to the purchase, such as backorder HPP settlements.
 	if err := collectEntries(models.SSOTSourceTypeAdjustment); err != nil {
 		return nil, fmt.Errorf("failed to get purchase adjustment journals: %v", err)

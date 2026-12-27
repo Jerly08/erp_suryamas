@@ -80,7 +80,7 @@ const PaymentForm: React.FC<PaymentFormProps> = ({
   sale: initialSale,
   onSave,
 }) => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const { token, user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [accounts, setAccounts] = useState<CashBank[]>([]);
@@ -720,22 +720,20 @@ const PaymentForm: React.FC<PaymentFormProps> = ({
 	  const isPendingRounding =
 		response.payment?.status === "PENDING_ACCOUNTING" &&
 		settlement?.treatment === "ROUNDING";
-	  const settlementDescription =
-		settlement?.treatment === "CUSTOMER_ADVANCE" &&
-		settlement.customer_advance_amount > 0
-		  ? `Kelebihan ${salesService.formatCurrency(settlement.customer_advance_amount)} dicatat sebagai Uang Muka Pelanggan.`
-		  : "";
-	  const successDescription = isPendingRounding
-		? "Pengajuan pembulatan sudah dibuat. Invoice belum ditutup dan menunggu review Accounting lalu persetujuan akhir Finance Manager."
-		: [
-			postedAccountSummary
-			  ? `Pembayaran tersimpan ke ${postedAccountSummary}.`
-			  : "Pembayaran berhasil direkam.",
-			settlementDescription,
-			`Status invoice sekarang ${salesService.getStatusLabel(latestStatus)}.`,
-		  ]
-			.filter(Boolean)
-			.join(" ");
+	  const id = language === "id";
+      const advance = settlement?.treatment === "CUSTOMER_ADVANCE" && settlement.customer_advance_amount > 0
+        ? salesService.formatCurrency(settlement.customer_advance_amount) : "";
+      const account = postedAccountSummary || "";
+      const status = t(`sales.statuses.${latestStatus.toLowerCase()}`);
+      const successDescription = isPendingRounding
+        ? (id ? "Pembulatan menunggu persetujuan akuntansi dan manajer keuangan. Faktur tetap terbuka."
+              : "Rounding awaits accounting and finance manager approval. The invoice remains open.")
+        : [
+            account ? (id ? `Pembayaran tersimpan di ${account}.` : `Payment recorded in ${account}.`)
+                    : (id ? "Pembayaran berhasil direkam." : "Payment recorded."),
+            advance && (id ? `Uang muka pelanggan sebesar ${advance}.` : `Customer advance of ${advance}.`),
+            id ? `Status faktur sekarang ${status}.` : `Invoice status is now ${status}.`,
+          ].filter(Boolean).join(" ");
 
       toast({
         title: t("messages.toast.saveSuccess"),
@@ -1000,19 +998,22 @@ const PaymentForm: React.FC<PaymentFormProps> = ({
                 borderLeft="4px"
                 borderColor={historyBorder}
               >
-                <Text fontSize="sm" fontWeight="bold" color="blue.700" mb={2}>
+                <Text fontSize="sm" fontWeight="bold" color={headingColor} mb={2}>
                   📋 {t("purchases.payment.previousPayments")}
                 </Text>
                 <VStack spacing={2} align="stretch">
-                  {sale.sale_payments.slice(-3).map((payment, index) => (
-                    <HStack key={index} justify="space-between" fontSize="sm">
-                      <Text color={mutedTextColor}>
-                        {salesService.formatDate(payment.date)} •{" "}
-                        {payment.method}
-                        {payment.reference && ` • Ref: ${payment.reference}`}
+                  {sale.sale_payments.slice(-3).reverse().map(payment => (
+                    <HStack key={payment.id} justify="space-between" fontSize="sm">
+                      <Text color={textColor}>
+                        {salesService.formatDate(payment.payment_date || payment.date)} ·{" "}
+                        {paymentMethods.find(m => m.value === (payment.payment_method || payment.method))?.label
+                          || payment.payment_method || payment.method || t("common.other")}
+                        <Text as="span" display="block" color={mutedTextColor}>
+                          {salesService.paymentReference(payment)}
+                        </Text>
                       </Text>
-                      <Text fontWeight="medium" color="green.600">
-                        +{salesService.formatCurrency(payment.amount)}
+                      <Text fontWeight="medium" color={headingColor}>
+                        {payment.status === "CANCELLED" ? t("sales.statuses.cancelled") : payment.status === "PENDING" ? t("sales.statuses.pending") : "+"} {salesService.formatCurrency(payment.amount)}
                       </Text>
                     </HStack>
                   ))}
