@@ -211,6 +211,10 @@ export default function Manufacturing() {
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState(0);
   const [selected, select] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const selectedBg = useColorModeValue("blue.50", "whiteAlpha.100");
   const [search, setSearch] = useState("");
   const [bomId, setBomId] = useState("");
   const [sale, setSale] = useState("");
@@ -259,6 +263,8 @@ export default function Manufacturing() {
     finished = t("Hasil diterima", "Output received");
   function reset(id = 0) {
     select(id);
+    setCreating(false);
+    setBomId("");
     setQty("1");
     setSale("");
     setNote("");
@@ -339,6 +345,40 @@ export default function Manufacturing() {
     ["SEMI", "FINISHED"].includes(products.get(id)?.production_kind || "");
   const orders = data?.orders || [];
   const current = orders.find((o) => o.id === selected);
+  useEffect(() => {
+    if (creating || current) {
+      detailsRef.current?.focus({ preventScroll: true });
+      detailsRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [creating, current?.id, current?.version]);
+  function closePanel() {
+    reset();
+    triggerRef.current?.focus();
+  }
+  const nextStep = (order: Order) => {
+    if (order.status === "COMPLETED") return t("Lihat hasil", "View output");
+    if (!data?.edit || order.status === "CANCELLED")
+      return t("Lihat detail", "View details");
+    if (order.status === "DRAFT") return labels.reserve;
+    if (!data.post) return t("Lihat detail", "View details");
+    return order.started > order.completed ? labels.receive : labels.issue;
+  };
+  const steps = [
+    t("Draf", "Draft"),
+    labels.reserve,
+    labels.issue,
+    labels.receive,
+    labels.COMPLETED,
+  ];
+  const activeStep = !current
+    ? 0
+    : current.status === "COMPLETED"
+      ? 4
+      : current.status === "DRAFT"
+        ? 1
+        : current.started > current.completed
+          ? 3
+          : 2;
   const recipes = data?.boms.filter((b) => made(b.target_product_id)) || [];
   const bom = recipes.find((b) => b.id === Number(bomId));
   const card = { bg: panel, p: 5, rounded: "xl", borderWidth: "1px" } as const;
@@ -487,7 +527,7 @@ export default function Manufacturing() {
           <Button as="a" href="/boms" variant="outline">
             Master BOM
           </Button>
-          <Button isLoading={busy} onClick={refresh}>
+          <Button variant="ghost" isLoading={busy} onClick={refresh}>
             {t("Muat ulang", "Refresh")}
           </Button>
         </Flex>
@@ -642,57 +682,114 @@ export default function Manufacturing() {
                     {section(t("Daftar produksi", "Production orders"))}
                   </Box>
                   {data.edit && (
-                    <Button colorScheme="blue" onClick={() => reset()}>
+                    <Button
+                      colorScheme="blue"
+                      isDisabled={busy || creating}
+                      aria-expanded={creating}
+                      onClick={(e) => {
+                        triggerRef.current = e.currentTarget;
+                        reset();
+                        setCreating(true);
+                      }}
+                    >
                       {t("Perintah baru", "New order")}
                     </Button>
                   )}
                 </Flex>
-                {orders.length > 0 && (
-                  <GridTable
-                    empty={empty}
-                    columns={[
-                      t("Nomor", "Order"),
-                      product,
-                      stage,
-                      t("Tenggat", "Due date"),
-                      t("Diterima / target", "Received / target"),
-                      "WIP",
-                      "",
-                    ]}
-                    rows={orders.map((o) => [
-                      mo(o.id),
-                      name(o.product_id),
-                      <Badge
-                        key={o.id}
-                        colorScheme={
-                          o.status === "COMPLETED"
-                            ? "green"
-                            : o.status === "IN_PROGRESS"
-                              ? "blue"
-                              : "gray"
-                        }
-                      >
-                        {labels[o.status]}
-                      </Badge>,
-                      o.due_date?.slice(0, 10) || "—",
-                      o.completed + " / " + o.target,
-                      money(wip(o)),
+                <Stack
+                  spacing={0}
+                  borderWidth="1px"
+                  bg={panel}
+                  rounded="xl"
+                  divider={<Box borderBottomWidth="1px" />}
+                >
+                  {!orders.length && (
+                    <Text p={5} color={muted}>
+                      {t(
+                        "Belum ada perintah produksi.",
+                        "No production orders yet.",
+                      )}
+                    </Text>
+                  )}
+                  {orders.map((o) => (
+                    <Flex
+                      key={o.id}
+                      align="center"
+                      gap={3}
+                      wrap="wrap"
+                      p={4}
+                      rounded="xl"
+                      bg={o.id === selected ? selectedBg : undefined}
+                    >
+                      <Box flex="1 1 210px" minW={0}>
+                        <Text fontSize="sm" color={muted}>
+                          {mo(o.id)}
+                          {o.due_date &&
+                            " · " +
+                              t("Tenggat ", "Due ") +
+                              o.due_date.slice(0, 10)}
+                        </Text>
+                        <Text fontWeight="semibold" overflowWrap="anywhere">
+                          {name(o.product_id)}
+                        </Text>
+                      </Box>
+                      <Box flex="0 1 155px">
+                        <Badge
+                          colorScheme={
+                            o.status === "COMPLETED"
+                              ? "green"
+                              : o.status === "IN_PROGRESS"
+                                ? "blue"
+                                : "gray"
+                          }
+                        >
+                          {labels[o.status]}
+                        </Badge>
+                        <Text fontSize="sm">
+                          {t("Diterima", "Received")} {o.completed} / {o.target}
+                        </Text>
+                        {wip(o) !== 0 && (
+                          <Text fontSize="xs">WIP {money(wip(o))}</Text>
+                        )}
+                      </Box>
                       <Button
-                        key={o.id}
                         size="sm"
+                        variant="outline"
+                        colorScheme="blue"
                         isDisabled={busy}
-                        onClick={() => reset(o.id)}
+                        aria-expanded={o.id === selected}
+                        onClick={(e) => {
+                          triggerRef.current = e.currentTarget;
+                          if (o.id === selected) closePanel();
+                          else reset(o.id);
+                        }}
                       >
-                        {t("Buka", "Open")}
-                      </Button>,
-                    ])}
-                  />
-                )}
-                {!current && data.edit && (
-                  <Stack {...card} spacing={4}>
-                    {section(
-                      t("Buat perintah produksi", "Create production order"),
-                    )}
+                        {o.id === selected ? t("Tutup", "Close") : nextStep(o)}
+                      </Button>
+                    </Flex>
+                  ))}
+                </Stack>
+                {creating && data.edit && (
+                  <Stack
+                    {...card}
+                    spacing={4}
+                    ref={detailsRef}
+                    tabIndex={-1}
+                    scrollMarginTop="90px"
+                  >
+                    <Flex justify="space-between" align="center">
+                      {section(
+                        t("Buat perintah produksi", "Create production order"),
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        isDisabled={busy}
+                        onClick={closePanel}
+                      >
+                        {t("Batal", "Cancel")}
+                      </Button>
+                    </Flex>
                     {!recipes.length ? (
                       <Alert status="info">
                         <AlertIcon />
@@ -704,7 +801,12 @@ export default function Manufacturing() {
                     ) : (
                       <>
                         <SimpleGrid columns={{ base: 1, lg: 3 }} spacing={3}>
-                          <Field label="BOM">
+                          <Field
+                            label={t(
+                              "Produk hasil dan daftar bahan (BOM)",
+                              "Output and bill of materials (BOM)",
+                            )}
+                          >
                             <Select
                               placeholder={t(
                                 "Pilih produk hasil",
@@ -819,10 +921,51 @@ export default function Manufacturing() {
                   </Stack>
                 )}
                 {current && (
-                  <Stack {...card} spacing={4}>
-                    <Heading size="md">
-                      {mo(current.id)} · {name(current.product_id)}
-                    </Heading>
+                  <Stack
+                    {...card}
+                    spacing={4}
+                    ref={detailsRef}
+                    tabIndex={-1}
+                    scrollMarginTop="90px"
+                  >
+                    <Flex justify="space-between" align="center" gap={2}>
+                      <Heading size="md">
+                        {mo(current.id)} · {name(current.product_id)}
+                      </Heading>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        isDisabled={busy}
+                        onClick={closePanel}
+                      >
+                        {t("Tutup", "Close")}
+                      </Button>
+                    </Flex>
+                    {current.status !== "CANCELLED" && (
+                      <Flex as="ol" listStyleType="none" gap={2} wrap="wrap">
+                        {steps.map((step, i) => (
+                          <Box
+                            as="li"
+                            key={step}
+                            aria-current={i === activeStep ? "step" : undefined}
+                            flex="1 1 100px"
+                            borderTopWidth="3px"
+                            borderColor={
+                              i < activeStep || activeStep === 4
+                                ? "green.400"
+                                : i === activeStep
+                                  ? "blue.400"
+                                  : "gray.400"
+                            }
+                            pt={2}
+                            fontWeight={i === activeStep ? "bold" : "normal"}
+                            fontSize="sm"
+                          >
+                            {i + 1}. {step}
+                          </Box>
+                        ))}
+                      </Flex>
+                    )}
                     <Text color={muted}>
                       BOM #{current.bom_id} · v{current.revision}{" "}
                       {current.sale_id ? " · SO #" + current.sale_id : ""} ·{" "}
@@ -854,10 +997,24 @@ export default function Manufacturing() {
                       [actual, money(current.materials)],
                       ["WIP", money(wip(current))],
                       [finished, money(current.received)],
+                      ...(current.completed > 0
+                        ? [
+                            [
+                              t("Biaya/unit", "Cost/unit"),
+                              money(
+                                Number(current.received) / current.completed,
+                              ),
+                            ] as [string, string],
+                          ]
+                        : []),
                     ])}
                     {data.edit &&
                       !["CANCELLED", "COMPLETED"].includes(current.status) && (
                         <>
+                          <Text fontWeight="semibold">
+                            {t("Langkah berikutnya", "Next step")} ·{" "}
+                            {nextStep(current)}
+                          </Text>
                           {fields}
                           {current.status === "DRAFT" && (
                             <Flex gap={3} wrap="wrap">

@@ -9,6 +9,7 @@ import CompanyTypeGuard from "@/components/common/CompanyTypeGuard";
 import { useModulePermissions } from "@/hooks/usePermissions";
 import { useTranslation } from "@/hooks/useTranslation";
 import EnhancedSalesTable from "@/components/sales/EnhancedSalesTable";
+import CreditNoteList from "@/components/sales/CreditNoteList";
 import EnhancedStatsCards from "@/components/sales/EnhancedStatsCards";
 import SalesForm from "@/components/sales/SalesForm";
 import PaymentForm from "@/components/sales/PaymentForm";
@@ -147,7 +148,13 @@ export default function SalesPage() {
 const SalesPageContent: React.FC = () => {
   const { user, token } = useAuth();
   const toast = useToast();
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  const idLocale = language === "id";
+  const [advanced, setAdvanced] = useState(false);
+  const [notes, setNotes] = useState(false);
+  const [refreshNotes, setRefreshNotes] = useState(0);
+  const latestList = React.useRef(0);
+  const latestSummary = React.useRef(0);
   const { canCreate, canEdit, canDelete, canApprove, canExport } =
     useModulePermissions("sales");
   const canManageSalesWorkflow = canEdit || canApprove;
@@ -274,6 +281,7 @@ const SalesPageContent: React.FC = () => {
 
   // Load sales data
   const loadSales = async (newFilter?: Partial<SalesFilter>) => {
+    const request = ++latestList.current;
     try {
       setState((prev) => ({ ...prev, loading: true, error: null }));
 
@@ -281,6 +289,7 @@ const SalesPageContent: React.FC = () => {
         ? { ...state.filter, ...newFilter }
         : state.filter;
       const result = await salesService.getSales(filter);
+      if (request !== latestList.current) return;
       const page = result.page || filter.page || 1;
       const limit = result.limit || filter.limit || 10;
       const total = result.total || 0;
@@ -302,6 +311,7 @@ const SalesPageContent: React.FC = () => {
         loading: false,
       }));
     } catch (error: any) {
+      if (request !== latestList.current) return;
       // Don't show error for 401 (authentication) - modal handles it
       if (error.response?.status === 401) {
         setState((prev) => ({
@@ -331,13 +341,16 @@ const SalesPageContent: React.FC = () => {
 
   // Load sales summary
   const loadSalesSummary = async (filterOverrides?: Partial<SalesFilter>) => {
+    const request = ++latestSummary.current;
     try {
       const mergedFilter = filterOverrides
         ? { ...state.filter, ...filterOverrides }
         : state.filter;
       const summary = await salesService.getSalesSummary(mergedFilter);
+      if(request !== latestSummary.current) return;
       setState((prev) => ({ ...prev, summary }));
     } catch (error) {
+      if(request === latestSummary.current) setState(prev=>({...prev,summary:null}));
       console.error("Failed to load sales summary:", error);
     }
   };
@@ -853,13 +866,14 @@ const SalesPageContent: React.FC = () => {
             </Text>
           </VStack>
 
-          <HStack spacing={3}>
+          <HStack spacing={3} wrap="wrap">
             <Tooltip label={t("sales.refreshData")}>
               <IconButton
                 aria-label="Refresh"
                 icon={<FiRefreshCw />}
                 variant="ghost"
                 onClick={() => {
+                  if(notes){setRefreshNotes(x=>x+1);return}
                   loadSales();
                   loadSalesSummary();
                   loadSalesCodeCounter();
@@ -892,7 +906,7 @@ const SalesPageContent: React.FC = () => {
               {t("sales.invoiceTypes")}
             </Button>
 
-            {canExport && (
+            {canExport && !notes && (
               <Menu>
                 <MenuButton
                   as={Button}
@@ -933,42 +947,46 @@ const SalesPageContent: React.FC = () => {
           </HStack>
         </Flex>
 
+        <Flex gap={2} wrap="wrap" mb={4} role="group" aria-label={idLocale?"Jenis dokumen":"Document type"}>
+          {[["",t("common.all")],["QUOTATION",t("sales.form.quotation")],["ORDER",t("sales.salesOrder")],["INVOICE",t("sales.invoice")],["NOTES",idLocale?"Nota kredit":"Credit notes"]].map(([value,label])=>{
+            const active = notes ? value==="NOTES" : value===(state.filter.type||"");
+            return <Button key={value} aria-pressed={active} size="sm" colorScheme="blue" variant={active?"solid":"ghost"}
+              onClick={()=>{setNotes(value==="NOTES"); if(value!=="NOTES")handleFilterChange("type",value)}}>{label}</Button>
+          })}
+        </Flex>
+        {notes ? <CreditNoteList refresh={refreshNotes}/> : <>
         {/* Summary Cards */}
         {state.summary && (
           <Box mb={6}>
             <EnhancedStatsCards
               stats={state.summary}
+              documentType={state.filter.type}
+              status={state.filter.status}
               formatCurrency={salesService.formatCurrency}
             />
           </Box>
         )}
 
         {/* Search and Filters */}
-        <Card mb={6}>
-          <CardBody>
-            <Flex gap={4} align="end" wrap="wrap">
-              <Box flex="1" minW="300px">
-                <Text
-                  fontSize="sm"
-                  fontWeight="medium"
-                  mb={2}
-                  color={textColor}
-                >
-                  {t("sales.searchTransactions")}
-                </Text>
-                <InputGroup>
-                  <InputLeftElement pointerEvents="none">
-                    <FiSearch color={textColor} />
-                  </InputLeftElement>
-                  <Input
-                    placeholder={t("sales.searchPlaceholder")}
-                    value={state.filter.search}
-                    onChange={(e) => handleSearch(e.target.value)}
-                    bg={tableBg}
-                  />
-                </InputGroup>
-              </Box>
-
+        <Card mb={4}>
+          <CardBody p={3}>
+            <Flex gap={3} align="center" wrap="wrap">
+              <InputGroup flex="1 1 230px">
+                <InputLeftElement pointerEvents="none"><FiSearch/></InputLeftElement>
+                <Input aria-label={t("sales.searchTransactions")} placeholder={t("sales.searchPlaceholder")}
+                  value={state.filter.search} onChange={e=>handleSearch(e.target.value)} bg={tableBg}/>
+              </InputGroup>
+              <Button leftIcon={<FiFilter/>} variant="outline" aria-expanded={advanced} onClick={()=>setAdvanced(!advanced)}>
+                {advanced ? (idLocale?"Tutup filter":"Hide filters") : "Filter"}
+                {[state.filter.customer_id,state.filter.project_id,state.filter.start_date,state.filter.end_date,state.filter.status].filter(Boolean).length>0?" •":""}
+              </Button>
+              <Button variant="ghost" onClick={()=>{
+                const filter={search:"",type:"",status:"",customer_id:"",project_id:"",start_date:"",end_date:"",page:1};
+                setState(prev=>({...prev,filter:{...prev.filter,...filter}}));
+                loadSales(filter);loadSalesSummary(filter);
+              }}>{t("sales.clearFilters")}</Button>
+            </Flex>
+            {advanced && <Flex gap={4} align="end" wrap="wrap" mt={4}>
               <Box flex="1" minW="240px">
                 <Text
                   fontSize="sm"
@@ -1033,29 +1051,6 @@ const SalesPageContent: React.FC = () => {
                       : project.name
                   }
                 />
-              </Box>
-
-              <Box minW="170px">
-                <Text
-                  fontSize="sm"
-                  fontWeight="medium"
-                  mb={2}
-                  color={textColor}
-                >
-                  {t("common.type")}
-                </Text>
-                <Select
-                  placeholder={t("common.all")}
-                  value={state.filter.type}
-                  onChange={(e) => handleFilterChange("type", e.target.value)}
-                  bg={tableBg}
-                >
-                  <option value="QUOTATION">
-                    {t("sales.form.quotation")}
-                  </option>
-                  <option value="ORDER">{t("sales.salesOrder")}</option>
-                  <option value="INVOICE">{t("sales.invoice")}</option>
-                </Select>
               </Box>
 
               <Box minW="180px">
@@ -1131,47 +1126,7 @@ const SalesPageContent: React.FC = () => {
                 />
               </Box>
 
-              <Button
-                leftIcon={<FiFilter />}
-                variant="outline"
-                onClick={() => {
-                  setState((prev) => ({
-                    ...prev,
-                    filter: {
-                      ...prev.filter,
-                      search: "",
-                      status: "",
-                      customer_id: "",
-                      project_id: "",
-                      start_date: "",
-                      end_date: "",
-                      page: 1,
-                    },
-                  }));
-                  loadSales({
-                    search: "",
-                    status: "",
-                    customer_id: "",
-                    project_id: "",
-                    start_date: "",
-                    end_date: "",
-                    page: 1,
-                    limit: state.pagination.limit,
-                  });
-                  loadSalesSummary({
-                    search: "",
-                    status: "",
-                    customer_id: "",
-                    project_id: "",
-                    start_date: "",
-                    end_date: "",
-                    page: 1,
-                  });
-                }}
-              >
-                {t("sales.clearFilters")}
-              </Button>
-            </Flex>
+            </Flex>}
           </CardBody>
         </Card>
 
@@ -1185,6 +1140,7 @@ const SalesPageContent: React.FC = () => {
 
         {/* Enhanced Sales Table */}
         <EnhancedSalesTable
+          title={idLocale ? "Dokumen penjualan" : "Sales documents"}
           sales={state.sales || []}
           loading={state.loading}
           onViewDetails={handleViewDetails}
@@ -1333,6 +1289,7 @@ const SalesPageContent: React.FC = () => {
             </Flex>
           </Flex>
         )}
+        </>}
       </Box>
 
       {/* Sales Form Modal */}

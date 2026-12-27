@@ -8,7 +8,7 @@ import api from "./api";
 const SALES_PROMOTIONS_ENDPOINT = "/api/v1/sales-promotions";
 
 export type PromotionScope = "CUSTOMER" | "PRODUCT" | "INVOICE";
-export type PromotionDiscountType = "PERCENTAGE" | "NOMINAL";
+export type PromotionDiscountType = "PERCENTAGE" | "NOMINAL" | "CASHBACK_IMMEDIATE";
 
 export interface SalesPromotionDiscountTier {
   value: number;
@@ -27,6 +27,7 @@ export interface SalesPromotion {
   customer_ids: number[];
   product_ids: number[];
   invoice_ids: number[];
+  minimum_exclusive?: boolean;
   minimum_amount: number;
   discount_type: PromotionDiscountType;
   discount_value: number;
@@ -48,6 +49,7 @@ export interface SalesPromotionUpsertRequest {
   product_ids: number[];
   invoice_ids: number[];
   minimum_amount: number;
+  minimum_exclusive?: boolean;
   discount_type: PromotionDiscountType;
   discount_value: number;
   discount_display?: string;
@@ -70,6 +72,7 @@ export interface SalesPromotionPreviewItemRequest {
 }
 
 export interface SalesPromotionPreviewRequest {
+  invoice_id?: number;
   customer_id: number;
   transaction_date?: string;
   invoice_subtotal: number;
@@ -185,6 +188,7 @@ const targetIds = (value: unknown, targetType: string): number[] => {
 
 const normalizeDiscountType = (value: unknown): PromotionDiscountType => {
   const normalized = asString(value).trim().toUpperCase();
+  if (normalized === "CASHBACK_IMMEDIATE") return normalized;
   return normalized === "NOMINAL" || normalized === "AMOUNT" || normalized === "FIXED"
     ? "NOMINAL"
     : "PERCENTAGE";
@@ -298,6 +302,7 @@ const normalizePromotion = (value: unknown): SalesPromotion => {
     customer_ids: normalizedCustomerIds,
     product_ids: normalizedProductIds,
     invoice_ids: normalizedInvoiceIds,
+    minimum_exclusive: asBoolean(promotion.minimum_exclusive),
     minimum_amount: asNumber(
       promotion.minimum_amount ?? promotion.min_amount ?? (firstRule as UnknownRecord).minimum_amount,
     ),

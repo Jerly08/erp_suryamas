@@ -64,7 +64,8 @@ import {
 } from "react-icons/fi";
 
 const SaleDetailPage: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  const idLocale = language === "id";
   const { user } = useAuth();
   const params = useParams();
   const router = useRouter();
@@ -506,6 +507,24 @@ const SaleDetailPage: React.FC = () => {
             </Menu>
           </HStack>
         </Flex>
+
+        {(sale.type==="INVOICE" || sale.type==="ORDER") && <Card>
+          <CardBody>
+            <Heading size="sm" mb={3}>{idLocale?"Riwayat dokumen":"Document history"}</Heading>
+            <Flex align="center" gap={3} wrap="wrap">
+              {sale.source_order_id && <><Button as={Link} href={`/sales/${sale.source_order_id}`} variant="outline" size="sm">{idLocale?"Pesanan asal":"Source order"}</Button>→</>}
+              <Text fontWeight="semibold">{sale.type==="ORDER"?t("sales.salesOrder"):t("sales.invoice")} {sale.invoice_number || sale.code}</Text>
+              {sale.linked_invoices?.map(inv=><Button key={inv.id} as={Link} href={`/sales/${inv.id}`} variant="outline" size="sm" whiteSpace="normal" height="auto" py={2}>→ {t("sales.invoice")} {inv.invoice_number || inv.code} · {t("sales.statuses."+inv.status.toLowerCase())}</Button>)}
+              {sale.type==="INVOICE" && <Badge colorScheme={getStatusColor(displayStatus)}>{t("sales.statuses."+displayStatus.toLowerCase())}</Badge>}
+            </Flex>
+            {sale.sale_payments?.map(payment=><Text key={payment.id} mt={2} fontSize="sm">
+              {idLocale?"Pembayaran":"Payment"} · {salesService.formatDate(payment.payment_date || payment.date)} · {payment.reference} · {salesService.formatCurrency(payment.amount)} · {payment.status==="COMPLETED"?(idLocale?"Diterima":"Received"):payment.status}
+            </Text>)}
+            {sale.sale_returns?.map(note=><Text key={note.id} mt={2} fontSize="sm">
+              {idLocale?"Nota kredit":"Credit note"} · {note.credit_note_number || note.return_number} · {salesService.formatCurrency(note.total_amount)} · {note.status}
+            </Text>)}
+          </CardBody>
+        </Card>}
 
         {isConfirmedImmediatePayment && (
           <Alert status="info" borderRadius="md" alignItems="flex-start">

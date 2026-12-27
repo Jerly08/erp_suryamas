@@ -2407,6 +2407,9 @@ func (s *SalesServiceV2) GetSales(filter models.SalesFilter) (*models.SalesResul
 		return nil, fmt.Errorf("failed to get sales: %v", err)
 	}
 
+	if err := s.attachInvoiceLinks(sales); err != nil {
+		return nil, err
+	}
 	return &models.SalesResult{
 		Data:       sales,
 		Total:      int(total),
@@ -2414,6 +2417,32 @@ func (s *SalesServiceV2) GetSales(filter models.SalesFilter) (*models.SalesResul
 		Limit:      filter.Limit,
 		TotalPages: int((total + int64(filter.Limit) - 1) / int64(filter.Limit)),
 	}, nil
+}
+
+// Resolve the whole page at once, even when its invoices are on another page.
+func (s *SalesServiceV2) attachInvoiceLinks(sales []models.Sale) error {
+	ids := make([]uint, 0)
+	for _, sale := range sales {
+		if sale.Type == models.SaleTypeOrder {
+			ids = append(ids, sale.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var links []models.SaleLink
+	if err := s.db.Model(&models.Sale{}).Select("id, code, invoice_number, source_order_id, status").
+		Where("source_order_id IN ? AND type = ?", ids, models.SaleTypeInvoice).Order("id DESC").Scan(&links).Error; err != nil {
+		return fmt.Errorf("load linked invoices: %w", err)
+	}
+	byOrder := map[uint][]models.SaleLink{}
+	for _, link := range links {
+		byOrder[link.SourceOrderID] = append(byOrder[link.SourceOrderID], link)
+	}
+	for i := range sales {
+		sales[i].LinkedInvoices = byOrder[sales[i].ID]
+	}
+	return nil
 }
 
 // GetSaleByID retrieves a single sale by ID
@@ -2438,6 +2467,13 @@ func (s *SalesServiceV2) GetSaleByID(saleID uint) (*models.Sale, error) {
 			return nil, fmt.Errorf("sale not found")
 		}
 		return nil, fmt.Errorf("failed to load sale %d and related records: %w", saleID, err)
+	}
+	if sale.Type == models.SaleTypeOrder {
+		rows := []models.Sale{sale}
+		if err := s.attachInvoiceLinks(rows); err != nil {
+			return nil, err
+		}
+		sale.LinkedInvoices = rows[0].LinkedInvoices
 	}
 	hydrateSalePaymentScheduleProgress(&sale)
 	return &sale, nil

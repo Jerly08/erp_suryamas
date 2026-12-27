@@ -32,7 +32,11 @@ func (s *SalesServiceV2) applyPromotionsToDraftSale(tx *gorm.DB, sale *models.Sa
 	sale.DiscountPercent = manualRate
 	request.DiscountPercent = manualRate
 
-	result, err := NewSalesPromotionService(s.db).EvaluateSaleCreateRequest(tx, request)
+	var invoiceID *uint
+	if sale.ID != 0 && sale.Type == models.SaleTypeInvoice {
+		invoiceID = &sale.ID
+	}
+	result, err := NewSalesPromotionService(s.db).evaluateForDocument(tx, request, invoiceID)
 	if err != nil {
 		return err
 	}

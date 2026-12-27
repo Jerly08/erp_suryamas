@@ -209,3 +209,65 @@ func openSalesPromotionUpdateTestDB(t *testing.T) *gorm.DB {
 	))
 	return db
 }
+
+func TestPromotionMinimumComparisonForProductAndInvoice(t *testing.T) {
+	for _, scope := range []string{models.SalesPromotionScopeProduct, models.SalesPromotionScopeInvoice} {
+		t.Run(scope, func(t *testing.T) {
+			db := openSalesPromotionApplicationTestDB(t)
+			p := createSalesPromotionApplicationProduct(t, db, "MINIMUM-THRESHOLD")
+			service := NewSalesPromotionService(db)
+			req := models.SalesPromotionUpsertRequest{Name: "Minimum", Code: "MINIMUM", StartDate: "2026-01-01", Scopes: []string{scope}, MinimumAmount: 5000000, DiscountType: models.SalesPromotionDiscountFixed, DiscountValue: 500000}
+			if scope == models.SalesPromotionScopeProduct {
+				req.ProductIDs = []uint{p.ID}
+			}
+			promo, err := service.CreatePromotion(req, 1)
+			require.NoError(t, err)
+			check := func(price, expected float64) {
+				t.Helper()
+				preview, err := service.PreviewActivePromotions(models.SalesPromotionPreviewRequest{CustomerID: 1, TransactionDate: "2026-10-07", Items: []models.SalesPromotionPreviewItem{{ProductID: p.ID, Quantity: 1, UnitPrice: price}}})
+				require.NoError(t, err)
+				require.Equal(t, expected, preview.TotalDiscountAmount)
+			}
+			check(4999999, 0)
+			check(5000000, 500000)
+			exclusive := true
+			req.MinimumExclusive = &exclusive
+			promo, err = service.UpdatePromotion(promo.ID, req)
+			require.NoError(t, err)
+			require.True(t, promo.MinimumExclusive)
+			check(5000000, 0)
+			check(5000000.01, 500000)
+			check(5000001, 500000)
+			exclusive = false
+			_, err = service.UpdatePromotion(promo.ID, req)
+			require.NoError(t, err)
+			check(5000000, 500000)
+		})
+	}
+}
+
+func TestTargetedPromotionOnlyAppliesToItsDraftInvoice(t *testing.T) {
+	db := openSalesPromotionUpdateTestDB(t)
+	product := createSalesPromotionApplicationProduct(t, db, "TARGETED-SKU")
+	invoice := models.Sale{Code: "DRAFT-INV", Type: models.SaleTypeInvoice, Status: models.SaleStatusDraft, Date: salesPromotionApplicationDate(), CustomerID: 1}
+	require.NoError(t, db.Create(&invoice).Error)
+	service := NewSalesPromotionService(db)
+	_, err := service.CreatePromotion(models.SalesPromotionUpsertRequest{
+		Name: "For one invoice", Code: "DRAFT-ONLY", StartDate: "2026-01-01",
+		Scopes: []string{models.SalesPromotionScopeInvoice}, InvoiceIDs: []uint{invoice.ID},
+		DiscountType: models.SalesPromotionDiscountFixed, DiscountValue: 100,
+	}, 1)
+	require.NoError(t, err)
+	req := models.SalesPromotionPreviewRequest{CustomerID: 1, TransactionDate: "2026-10-07", Items: []models.SalesPromotionPreviewItem{{ProductID: product.ID, Quantity: 1, UnitPrice: 500}}}
+	preview, err := service.PreviewActivePromotions(req)
+	require.NoError(t, err)
+	require.Zero(t, preview.TotalDiscountAmount)
+	req.InvoiceID = &invoice.ID
+	preview, err = service.PreviewActivePromotions(req)
+	require.NoError(t, err)
+	require.Equal(t, 100.0, preview.TotalDiscountAmount)
+	invoice.SaleItems = []models.SaleItem{{ProductID: product.ID, Quantity: 1, UnitPrice: 500, LineTotal: 500}}
+	current := models.SaleCreateRequest{CustomerID: 1, Date: invoice.Date, Items: []models.SaleItemRequest{{ProductID: product.ID, Quantity: 1, UnitPrice: 500}}}
+	require.NoError(t, (&SalesServiceV2{db: db}).applyPromotionsToDraftSale(db, &invoice, current))
+	require.Equal(t, preview.TotalDiscountAmount, invoice.PromotionDiscountAmount)
+}

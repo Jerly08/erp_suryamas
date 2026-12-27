@@ -241,7 +241,7 @@ func (s *SalesPromotionService) PreviewActivePromotions(request models.SalesProm
 		return nil, fmt.Errorf("invoice_subtotal must equal the gross total of preview items")
 	}
 
-	evaluation, err := s.EvaluateSaleCreateRequest(s.db, createRequest)
+	evaluation, err := s.evaluateForDocument(s.db, createRequest, request.InvoiceID)
 	if err != nil {
 		return nil, err
 	}
@@ -502,20 +502,25 @@ func (s *SalesPromotionService) preparePromotion(
 		display = defaultPromotionDiscountDisplay(discountType, request.DiscountValue)
 	}
 
+	exclusive := existing != nil && existing.MinimumExclusive
+	if request.MinimumExclusive != nil {
+		exclusive = *request.MinimumExclusive
+	}
 	promotion := models.SalesPromotion{
-		Code:            code,
-		Name:            name,
-		Description:     strings.TrimSpace(request.Description),
-		StartDate:       startDate,
-		EndDate:         endDate,
-		IsActive:        isActive,
-		Priority:        request.Priority,
-		Stackable:       stackable,
-		MinimumAmount:   roundPromotionMoney(request.MinimumAmount),
-		DiscountType:    discountType,
-		DiscountValue:   roundPromotionMoney(request.DiscountValue),
-		DiscountDisplay: display,
-		CreatedBy:       createdBy,
+		MinimumExclusive: exclusive,
+		Code:             code,
+		Name:             name,
+		Description:      strings.TrimSpace(request.Description),
+		StartDate:        startDate,
+		EndDate:          endDate,
+		IsActive:         isActive,
+		Priority:         request.Priority,
+		Stackable:        stackable,
+		MinimumAmount:    roundPromotionMoney(request.MinimumAmount),
+		DiscountType:     discountType,
+		DiscountValue:    roundPromotionMoney(request.DiscountValue),
+		DiscountDisplay:  display,
+		CreatedBy:        createdBy,
 	}
 	if existing != nil {
 		if request.Priority == 0 {
@@ -894,6 +899,10 @@ func promotionApplication(promotion *models.SalesPromotion, scope string, produc
 // calculation to that campaign; an empty code applies all eligible active,
 // stackable campaigns. No journal, payment, or external integration is used.
 func (s *SalesPromotionService) EvaluateSaleCreateRequest(tx *gorm.DB, request models.SaleCreateRequest) (*SalesPromotionEvaluationResult, error) {
+	return s.evaluateForDocument(tx, request, nil)
+}
+
+func (s *SalesPromotionService) evaluateForDocument(tx *gorm.DB, request models.SaleCreateRequest, invoiceID *uint) (*SalesPromotionEvaluationResult, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("sales promotion service is not configured")
 	}
@@ -926,7 +935,8 @@ func (s *SalesPromotionService) EvaluateSaleCreateRequest(tx *gorm.DB, request m
 	}
 	eligiblePromotions := promotions[:0]
 	for index := range promotions {
-		if salesPromotionModelIsActiveOn(&promotions[index], request.Date) {
+		if salesPromotionModelIsActiveOn(&promotions[index], request.Date) &&
+			promotionMatchesInvoice(&promotions[index], promotionTargets(&promotions[index]), models.SalesPromotionPreviewRequest{CustomerID: request.CustomerID, InvoiceID: invoiceID}) {
 			eligiblePromotions = append(eligiblePromotions, promotions[index])
 		}
 	}
@@ -958,17 +968,18 @@ func salesPromotionRuleFromModel(promotion *models.SalesPromotion) (SalesPromoti
 		}
 	}
 	rule := SalesPromotionRule{
-		ID:          promotion.ID,
-		Code:        promotion.Code,
-		Name:        promotion.Name,
-		Version:     1,
-		Active:      promotion.IsActive,
-		StartsAt:    &promotion.StartDate,
-		EndsAt:      promotion.EndDate,
-		Priority:    promotion.Priority,
-		Stackable:   promotion.Stackable,
-		Scope:       SalesPromotionScopeHeader,
-		DisplayText: strings.TrimSpace(promotion.DiscountDisplay),
+		ID:               promotion.ID,
+		Code:             promotion.Code,
+		Name:             promotion.Name,
+		Version:          1,
+		Active:           promotion.IsActive,
+		StartsAt:         &promotion.StartDate,
+		EndsAt:           promotion.EndDate,
+		Priority:         promotion.Priority,
+		Stackable:        promotion.Stackable,
+		MinimumExclusive: promotion.MinimumExclusive,
+		Scope:            SalesPromotionScopeHeader,
+		DisplayText:      strings.TrimSpace(promotion.DiscountDisplay),
 	}
 	if hasLineScope {
 		rule.Scope = SalesPromotionScopeLine

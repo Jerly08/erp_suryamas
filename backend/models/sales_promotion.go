@@ -38,23 +38,24 @@ const (
 // linkage to Accurate or a posted sales document: this demo data layer can be
 // previewed before a promotion is applied to an order/invoice.
 type SalesPromotion struct {
-	ID              uint           `json:"id" gorm:"primaryKey"`
-	Code            string         `json:"code" gorm:"not null;size:50;index"`
-	Name            string         `json:"name" gorm:"not null;size:160"`
-	Description     string         `json:"description" gorm:"type:text"`
-	StartDate       time.Time      `json:"start_date" gorm:"not null;index"`
-	EndDate         *time.Time     `json:"end_date,omitempty" gorm:"index"`
-	IsActive        bool           `json:"is_active" gorm:"not null;default:true;index"`
-	Priority        int            `json:"priority" gorm:"not null;default:0;index"`
-	Stackable       bool           `json:"stackable" gorm:"not null;default:true"`
-	MinimumAmount   float64        `json:"minimum_amount" gorm:"type:decimal(15,2);not null;default:0"`
-	DiscountType    string         `json:"discount_type" gorm:"not null;size:40"`
-	DiscountValue   float64        `json:"discount_value" gorm:"type:decimal(15,4);not null;default:0"`
-	DiscountDisplay string         `json:"discount_display" gorm:"size:120"`
-	CreatedBy       uint           `json:"created_by" gorm:"index"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	DeletedAt       gorm.DeletedAt `json:"-" gorm:"index"`
+	ID               uint           `json:"id" gorm:"primaryKey"`
+	Code             string         `json:"code" gorm:"not null;size:50;index"`
+	Name             string         `json:"name" gorm:"not null;size:160"`
+	Description      string         `json:"description" gorm:"type:text"`
+	StartDate        time.Time      `json:"start_date" gorm:"not null;index"`
+	EndDate          *time.Time     `json:"end_date,omitempty" gorm:"index"`
+	IsActive         bool           `json:"is_active" gorm:"not null;default:true;index"`
+	Priority         int            `json:"priority" gorm:"not null;default:0;index"`
+	Stackable        bool           `json:"stackable" gorm:"not null;default:true"`
+	MinimumExclusive bool           `json:"minimum_exclusive" gorm:"not null;default:false"`
+	MinimumAmount    float64        `json:"minimum_amount" gorm:"type:decimal(15,2);not null;default:0"`
+	DiscountType     string         `json:"discount_type" gorm:"not null;size:40"`
+	DiscountValue    float64        `json:"discount_value" gorm:"type:decimal(15,4);not null;default:0"`
+	DiscountDisplay  string         `json:"discount_display" gorm:"size:120"`
+	CreatedBy        uint           `json:"created_by" gorm:"index"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	DeletedAt        gorm.DeletedAt `json:"-" gorm:"index"`
 
 	Scopes        []SalesPromotionScope        `json:"scopes" gorm:"foreignKey:SalesPromotionID"`
 	Targets       []SalesPromotionTarget       `json:"targets" gorm:"foreignKey:SalesPromotionID"`
@@ -100,23 +101,24 @@ type SalesPromotionDiscountTier struct {
 // SalesPromotionUpsertRequest matches the demo frontend payload. Dates accept
 // either YYYY-MM-DD or RFC3339 strings and are parsed by the service.
 type SalesPromotionUpsertRequest struct {
-	Code            string                    `json:"code,omitempty"`
-	Name            string                    `json:"name"`
-	Description     string                    `json:"description,omitempty"`
-	StartDate       string                    `json:"start_date"`
-	EndDate         *string                   `json:"end_date,omitempty"`
-	IsActive        *bool                     `json:"is_active,omitempty"`
-	Scopes          []string                  `json:"scopes"`
-	CustomerIDs     []uint                    `json:"customer_ids,omitempty"`
-	ProductIDs      []uint                    `json:"product_ids,omitempty"`
-	InvoiceIDs      []uint                    `json:"invoice_ids,omitempty"`
-	MinimumAmount   float64                   `json:"minimum_amount,omitempty"`
-	DiscountType    string                    `json:"discount_type"`
-	DiscountValue   float64                   `json:"discount_value,omitempty"`
-	DiscountDisplay string                    `json:"discount_display,omitempty"`
-	DiscountTiers   []SalesPromotionTierInput `json:"discount_tiers,omitempty"`
-	Priority        int                       `json:"priority,omitempty"`
-	Stackable       *bool                     `json:"stackable,omitempty"`
+	Code             string                    `json:"code,omitempty"`
+	Name             string                    `json:"name"`
+	Description      string                    `json:"description,omitempty"`
+	StartDate        string                    `json:"start_date"`
+	EndDate          *string                   `json:"end_date,omitempty"`
+	IsActive         *bool                     `json:"is_active,omitempty"`
+	Scopes           []string                  `json:"scopes"`
+	CustomerIDs      []uint                    `json:"customer_ids,omitempty"`
+	ProductIDs       []uint                    `json:"product_ids,omitempty"`
+	InvoiceIDs       []uint                    `json:"invoice_ids,omitempty"`
+	MinimumExclusive *bool                     `json:"minimum_exclusive,omitempty"`
+	MinimumAmount    float64                   `json:"minimum_amount,omitempty"`
+	DiscountType     string                    `json:"discount_type"`
+	DiscountValue    float64                   `json:"discount_value,omitempty"`
+	DiscountDisplay  string                    `json:"discount_display,omitempty"`
+	DiscountTiers    []SalesPromotionTierInput `json:"discount_tiers,omitempty"`
+	Priority         int                       `json:"priority,omitempty"`
+	Stackable        *bool                     `json:"stackable,omitempty"`
 }
 
 // SalesPromotionTierInput accepts the compact frontend number form (25) and

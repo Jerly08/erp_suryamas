@@ -6,14 +6,23 @@ import (
 	"gorm.io/gorm"
 )
 
+// SaleLink is a read-only reference, not an association to write on save.
+type SaleLink struct {
+	ID            uint   `json:"id"`
+	Code          string `json:"code"`
+	InvoiceNumber string `json:"invoice_number"`
+	SourceOrderID uint   `json:"source_order_id"`
+	Status        string `json:"status"`
+}
 type Sale struct {
-	ID            uint   `json:"id" gorm:"primaryKey"`
-	Code          string `json:"code" gorm:"unique;not null;size:20"`
-	CustomerID    uint   `json:"customer_id" gorm:"not null;index"`
-	UserID        uint   `json:"user_id" gorm:"not null;index"`
-	SalesPersonID *uint  `json:"sales_person_id" gorm:"index"`
-	InvoiceTypeID *uint  `json:"invoice_type_id" gorm:"index"`
-	ProjectID     *uint  `json:"project_id" gorm:"index"`
+	LinkedInvoices []SaleLink `json:"linked_invoices,omitempty" gorm:"-"`
+	ID             uint       `json:"id" gorm:"primaryKey"`
+	Code           string     `json:"code" gorm:"unique;not null;size:20"`
+	CustomerID     uint       `json:"customer_id" gorm:"not null;index"`
+	UserID         uint       `json:"user_id" gorm:"not null;index"`
+	SalesPersonID  *uint      `json:"sales_person_id" gorm:"index"`
+	InvoiceTypeID  *uint      `json:"invoice_type_id" gorm:"index"`
+	ProjectID      *uint      `json:"project_id" gorm:"index"`
 	// SourceOrderID links an invoice created from a Sales Order to its source
 	// document.  The invoice remains its own financial document: it has a
 	// different ID, number, journal, stock movement, and payment trail.

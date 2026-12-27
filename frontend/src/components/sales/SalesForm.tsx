@@ -1473,7 +1473,10 @@ const SalesForm: React.FC<SalesFormProps> = ({
   // Re-query when a manual document discount changes as well. Newer backend
   // evaluators receive discount_percent; older ones safely ignore it.
   const promotionPreviewRequestSignature = JSON.stringify({
-    payload: currentPromotionPreviewInput?.payload ?? null,
+    payload: currentPromotionPreviewInput ? {
+      ...currentPromotionPreviewInput.payload,
+      invoice_id: sale?.type === "INVOICE" ? sale.id : undefined,
+    } : null,
     manualDiscount: {
       type: discountType,
       value: Math.max(0, Number(watchDiscountPercent) || 0),

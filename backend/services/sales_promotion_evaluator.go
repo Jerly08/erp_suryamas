@@ -84,6 +84,7 @@ type SalesPromotionRule struct {
 	TargetProductModels []string `json:"target_product_models,omitempty"`
 
 	MinimumQuantity      float64                      `json:"minimum_quantity"`
+	MinimumExclusive     bool                         `json:"minimum_exclusive"`
 	MinimumLineAmount    float64                      `json:"minimum_line_amount"`
 	MinimumInvoiceAmount float64                      `json:"minimum_invoice_amount"`
 	ThresholdBasis       SalesPromotionThresholdBasis `json:"threshold_basis"`
@@ -554,6 +555,14 @@ func salesPromotionRulesNeedProductContext(rules []SalesPromotionRule) bool {
 	return false
 }
 
+func (rule SalesPromotionRule) meetsMinimum(basis decimal.Decimal, minimum float64) bool {
+	threshold := decimal.NewFromFloat(minimum)
+	if rule.MinimumExclusive {
+		return basis.GreaterThan(threshold)
+	}
+	return basis.GreaterThanOrEqual(threshold)
+}
+
 func lineRuleMeetsConditions(
 	rule SalesPromotionRule,
 	item models.SaleItemRequest,
@@ -567,7 +576,7 @@ func lineRuleMeetsConditions(
 	if rule.ThresholdBasis == SalesPromotionThresholdNet {
 		basis = netAfterManualDiscount
 	}
-	return basis.GreaterThanOrEqual(decimal.NewFromFloat(rule.MinimumLineAmount))
+	return rule.meetsMinimum(basis, rule.MinimumLineAmount)
 }
 
 func headerRuleMeetsConditions(rule SalesPromotionRule, grossSubtotal, netAfterLinePromotions decimal.Decimal) bool {
@@ -575,7 +584,7 @@ func headerRuleMeetsConditions(rule SalesPromotionRule, grossSubtotal, netAfterL
 	if rule.ThresholdBasis == SalesPromotionThresholdNet {
 		basis = netAfterLinePromotions
 	}
-	return basis.GreaterThanOrEqual(decimal.NewFromFloat(rule.MinimumInvoiceAmount))
+	return rule.meetsMinimum(basis, rule.MinimumInvoiceAmount)
 }
 
 func calculateManualSaleItemDiscount(item models.SaleItemRequest) (decimal.Decimal, decimal.Decimal, error) {

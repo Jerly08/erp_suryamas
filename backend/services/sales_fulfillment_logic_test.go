@@ -237,6 +237,11 @@ func TestSalesOrderCreatesSeparateInvoiceAndTracksBackorderOnce(t *testing.T) {
 		Where("source_order_id = ? AND type = ?", sale.ID, models.SaleTypeInvoice).
 		Count(&childInvoiceCount).Error)
 	require.EqualValues(t, 1, childInvoiceCount)
+	orders, err := salesService.GetSales(models.SalesFilter{Type: models.SaleTypeOrder, Page: 1, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, orders.Data, 1)
+	require.Len(t, orders.Data[0].LinkedInvoices, 1)
+	require.Equal(t, invoicedSale.ID, orders.Data[0].LinkedInvoices[0].ID)
 
 	// The operational source order remains queryable by type, while the default
 	// summary must count only one commercial transaction after invoicing.

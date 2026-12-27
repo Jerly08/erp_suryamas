@@ -13,6 +13,7 @@ export interface Sale {
   invoice_type_id?: number; // Selected invoice type (affects numbering)
   project_id?: number;
   source_order_id?: number;
+  linked_invoices?: Pick<Sale, "id" | "code" | "invoice_number" | "status">[];
   project?: {
     id: number;
     name: string;
@@ -181,6 +182,7 @@ export interface SalePayment {
   id: number;
   sale_id: number;
   payment_number: string;
+  payment_date?: string;
   date: string;
   amount: number;
   native_amount?: number;
@@ -217,6 +219,7 @@ export interface SaleReturn {
   id: number;
   sale_id: number;
   return_number: string;
+  sale?: Sale;
   credit_note_number?: string;
   date: string;
   type: "RETURN" | "CREDIT_NOTE";
@@ -783,6 +786,11 @@ class SalesService {
       backendData,
     );
     return response.data?.data || response.data;
+  }
+
+  async getCreditNotePage(page: number, limit: number) {
+    const { data } = await api.get<PaginatedApiResponse<SaleReturn[]>>(API_ENDPOINTS.SALES_ALL_RETURNS, {params: {page,limit}});
+    return { rows: data.data ?? [], pages: Math.max(1, data.meta?.pagination?.total_pages ?? 1) };
   }
 
   async getSaleReturns(

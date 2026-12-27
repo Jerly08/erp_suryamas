@@ -1,5 +1,6 @@
 'use client';
 
+import TransactionSummary from '@/components/common/TransactionSummary';
 import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
@@ -46,11 +47,6 @@ import {
   Card,
   CardHeader,
   CardBody,
-  Stat,
-  StatLabel,
-  StatNumber,
-  StatHelpText,
-  SimpleGrid,
   Menu,
   MenuButton,
   MenuList,
@@ -146,14 +142,14 @@ const PaymentsPage: React.FC = () => {
   const textSecondary = useColorModeValue('gray.600', 'gray.400');
   const textPrimary = useColorModeValue('gray.700', 'gray.200');
   const borderColor = useColorModeValue('gray.200', 'gray.600');
-  const hoverBg = useColorModeValue('gray.50', 'gray.700');
+  const activeTabText = useColorModeValue("blue.800", "gray.900");
   const inputBg = useColorModeValue('white', 'gray.700');
   const searchIconColor = useColorModeValue('gray.300', 'gray.500');
   const alertBg = useColorModeValue('red.50', 'red.900');
   const alertTextColor = useColorModeValue('red.600', 'red.300');
   const statColors = {
     green: useColorModeValue('green.500', 'green.400'),
-    blue: useColorModeValue('blue.600', 'blue.400'),
+    blue: useColorModeValue('blue.700', 'blue.200'),
     purple: useColorModeValue('purple.600', 'purple.400'),
     orange: useColorModeValue('orange.600', 'orange.400')
   };
@@ -174,17 +170,25 @@ const PaymentsPage: React.FC = () => {
   };
 
   const [payments, setPayments] = useState<PaymentTransaction[]>([]);
-  const [allPayments, setAllPayments] = useState<PaymentTransaction[]>([]);
+  const paymentRequest = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [searchInput, setSearchInput] = useState(''); // Local search state for client-side filtering
-  const [showFilters, setShowFilters] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
   const [pagination, setPagination] = useState({
     current: 1,
     total: 1,
     totalItems: 0
   });
-  const [summary, setSummary] = useState<any>(null);
+  const idLocale = language === 'id';
+  const cashFlow = payments.reduce((total, row) => {
+    if (row.status !== 'COMPLETED') return total;
+    // Non-invoice rows are expenses in the transaction API.
+    const cents = Math.round(row.amount * 100);
+    if (row.transaction_kind === 'SALES_RECEIPT' || row.transaction_kind === 'CUSTOMER_RECEIPT') total.incoming += cents;
+    else if (row.transaction_kind === 'OUTGOING_PAYMENT' || row.transaction_kind === 'NON_INVOICE') total.outgoing += cents;
+    return total;
+  }, {incoming: 0, outgoing: 0});
+  const net = (cashFlow.incoming - cashFlow.outgoing) / 100;
 
   // Filter states
   const [filters, setFilters] = useState<PaymentTransactionFilters>({
@@ -213,7 +217,7 @@ const PaymentsPage: React.FC = () => {
   const [selectedPaymentForRejection, setSelectedPaymentForRejection] = useState<Payment | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
-  const hasMountedSearchEffect = useRef(false);
+  const lastSearch = useRef("");
 
   // Permission-based access control
   const { canCreate, canEdit, canDelete, canExport } = useModulePermissions('payments');
@@ -484,20 +488,21 @@ const PaymentsPage: React.FC = () => {
   const getTransactionKindMeta = (payment: PaymentTransaction) => {
     switch (payment.transaction_kind) {
       case 'SALES_RECEIPT':
-        return { label: 'Penerimaan Penjualan', colorScheme: 'green' };
+        return { label: idLocale?'Penerimaan Penjualan':'Sales receipt', colorScheme: 'green' };
       case 'CUSTOMER_RECEIPT':
-        return { label: 'Penerimaan', colorScheme: 'teal' };
+        return { label: idLocale?'Penerimaan':'Receipt', colorScheme: 'teal' };
       case 'NON_INVOICE':
         return { label: 'Non-Invoice', colorScheme: 'purple' };
       default:
-        return { label: 'Pembayaran Keluar', colorScheme: 'orange' };
+        return { label: idLocale?'Pembayaran Keluar':'Outgoing payment', colorScheme: 'orange' };
     }
   };
 
   const columns = [
     {
-      header: t('payments.code'),
+      header: idLocale?'Transaksi':'Transaction',
       accessor: (row: PaymentTransaction) => (
+        <Box>
         <Button
           variant="link"
           size="sm"
@@ -511,56 +516,34 @@ const PaymentsPage: React.FC = () => {
         >
           {row.code}
         </Button>
+        <Text fontSize="xs" color={textSecondary}>{formatDate(row.date)} · {paymentService.getMethodDisplayName(row.method)}</Text>
+        <Badge whiteSpace="normal" colorScheme={getTransactionKindMeta(row).colorScheme}>{getTransactionKindMeta(row).label}</Badge>
+        </Box>
       )
     },
     {
-      header: t('payments.contact'),
-      accessor: (row: PaymentTransaction) => {
-        // For PPN tax payments, show "Negara" instead of contact name
-        if (row.payment_type === 'TAX_PPN' ||
-          row.payment_type === 'TAX_PPN_INPUT' ||
-          row.payment_type === 'TAX_PPN_OUTPUT' ||
-          row.code?.startsWith('SETOR-PPN')) {
-          return t('payments.negara');
-        }
-        return row.contact?.name || '-';
-      }
-    },
-    {
-      header: 'Jenis',
-      accessor: (row: PaymentTransaction) => {
-        const kind = getTransactionKindMeta(row);
-        return <Badge colorScheme={kind.colorScheme}>{kind.label}</Badge>;
-      }
-    },
-    {
-      header: 'Sumber',
+      header: idLocale?'Kontak & sumber':'Contact & source',
       accessor: (row: PaymentTransaction) => (
-        <VStack align="start" spacing={0} minW="180px">
-          <Text fontSize="sm" fontWeight="medium" whiteSpace="normal">
-            {row.source_label || '-'}
-          </Text>
-          {row.source_reference ? (
-            <Text fontSize="xs" color={textSecondary}>
-              {row.source_reference}
-            </Text>
-          ) : null}
-        </VStack>
+        <Box>
+          <Text fontWeight="medium">{row.payment_type?.startsWith('TAX_PPN') || row.code?.startsWith('SETOR-PPN') ? t('payments.negara') : row.contact?.name || '—'}</Text>
+          <Text fontSize="xs" color={textSecondary}>{row.source_label || '—'}</Text>
+          {row.source_reference && !row.source_label?.includes(row.source_reference) && <Text fontSize="xs" color={textSecondary}>{row.source_reference}</Text>}
+        </Box>
       )
-    },
-    {
-      header: t('payments.date'),
-      accessor: (row: PaymentTransaction) => formatDate(row.date)
     },
     {
       header: t('payments.amount'),
-      accessor: (row: PaymentTransaction) => (
-        <Text fontWeight="medium">{formatCurrency(row.amount)}</Text>
-      )
-    },
-    {
-      header: t('payments.method'),
-      accessor: (row: PaymentTransaction) => paymentService.getMethodDisplayName(row.method)
+      accessor: (row: PaymentTransaction) => {
+        const pph = getPaymentPPhStatus(row);
+        return <Box>
+          <Text fontWeight="semibold" whiteSpace="nowrap">{formatCurrency(row.amount)}</Text>
+          {pph.totalAmount>0 && <>
+            <Badge whiteSpace="normal" colorScheme={pph.colorScheme}>{pph.label}</Badge>
+            <Text fontSize="xs">PPh {formatCurrency(pph.totalAmount)}</Text>
+            {pph.outstandingAmount>0 && <Text fontSize="xs">{idLocale?'Sisa':'Due'} {formatCurrency(pph.outstandingAmount)}</Text>}
+          </>}
+        </Box>
+      }
     },
     {
       header: t('payments.status'),
@@ -568,7 +551,7 @@ const PaymentsPage: React.FC = () => {
         const statusMeta = getStatusMetaText(row);
         return (
           <VStack align="start" spacing={1}>
-            <Badge colorScheme={paymentService.getStatusColorScheme(row.status)} variant="subtle">
+            <Badge whiteSpace="normal" colorScheme={paymentService.getStatusColorScheme(row.status)} variant="subtle">
               {getStatusBadgeLabel(row)}
             </Badge>
             {statusMeta ? (
@@ -580,31 +563,6 @@ const PaymentsPage: React.FC = () => {
               <Text fontSize="xs" color="red.500">
                 {row.rejection_reason}
               </Text>
-            ) : null}
-          </VStack>
-        );
-      }
-    },
-    {
-      header: 'Status PPh',
-      accessor: (row: PaymentTransaction) => {
-        const pphStatus = getPaymentPPhStatus(row);
-        return (
-          <VStack align="start" spacing={1}>
-            <Badge colorScheme={pphStatus.colorScheme} variant="subtle">
-              {pphStatus.label}
-            </Badge>
-            {pphStatus.totalAmount > 0 ? (
-              <>
-                <Text fontSize="xs" color={textSecondary}>
-                  PPh: {formatCurrency(pphStatus.totalAmount)}
-                </Text>
-                {pphStatus.outstandingAmount > 0 ? (
-                  <Text fontSize="xs" color="orange.500">
-                    Sisa: {formatCurrency(pphStatus.outstandingAmount)}
-                  </Text>
-                ) : null}
-              </>
             ) : null}
           </VStack>
         );
@@ -768,6 +726,7 @@ const PaymentsPage: React.FC = () => {
 
   // Load payments data
   const loadPayments = async (newFilters?: Partial<PaymentTransactionFilters>) => {
+    const request = ++paymentRequest.current;
     try {
       setLoading(true);
       setError(null);
@@ -815,6 +774,7 @@ const PaymentsPage: React.FC = () => {
 
       // Make API call
       const result = await paymentService.getPaymentTransactions(apiFilters);
+      if (request !== paymentRequest.current) return;
       const normalizedResult = result as PaymentTransactionResult & { totalPages?: number };
 
       const totalItems = Number(result?.total || 0);
@@ -835,7 +795,6 @@ const PaymentsPage: React.FC = () => {
 
       // Store current server page for display and page-level summary.
       const paymentData = result?.data || [];
-      setAllPayments(paymentData);
       setPayments(paymentData);
       setFilters({
         ...currentFilters,
@@ -850,6 +809,7 @@ const PaymentsPage: React.FC = () => {
       });
 
     } catch (err: any) {
+      if (request !== paymentRequest.current) return;
       console.error('Error fetching payments:', err);
       setError(err.message || 'An error occurred while fetching payments');
       setPayments([]);
@@ -861,77 +821,24 @@ const PaymentsPage: React.FC = () => {
         duration: 3000
       });
     } finally {
-      setLoading(false);
+      if (request === paymentRequest.current) setLoading(false);
     }
   };
 
-  // Load payment summary
-  const loadPaymentSummary = async () => {
-    try {
-      // Use allPayments (full page data) to calculate summary
-      const dataSource = allPayments.length > 0 ? allPayments : payments;
-      const totalAmount = dataSource.reduce((sum, payment) => sum + payment.amount, 0);
-      const completedPayments = dataSource.filter(p => p.status === 'COMPLETED');
-      const pendingPayments = dataSource.filter(p => p.status === 'PENDING' || p.status === 'DRAFT');
-      const completedAmount = completedPayments.reduce((sum, payment) => sum + payment.amount, 0);
-      const pendingAmount = pendingPayments.reduce((sum, payment) => sum + payment.amount, 0);
-
-      setSummary({
-        total_payments: dataSource.length,
-        total_amount: totalAmount,
-        completed_amount: completedAmount,
-        pending_amount: pendingAmount,
-        completed_count: completedPayments.length,
-        pending_count: pendingPayments.length,
-        avg_payment_value: dataSource.length > 0 ? totalAmount / dataSource.length : 0
-      });
-    } catch (error) {
-      console.error('Failed to calculate payment summary:', error);
-    }
-  };
-
-  // Initial load
   useEffect(() => {
     if (token) {
-      loadPayments();
+      lastSearch.current = searchInput.trim();
+      loadPayments({ page: 1, search: lastSearch.current });
     }
-  }, [token]);
-
-  // Update summary when payments change
-  useEffect(() => {
-    if (payments.length > 0) {
-      loadPaymentSummary();
-    } else {
-      // Reset summary when no payments match
-      setSummary({
-        total_payments: 0,
-        total_amount: 0,
-        completed_amount: 0,
-        pending_amount: 0,
-        completed_count: 0,
-        pending_count: 0,
-        avg_payment_value: 0
-      });
-    }
-  }, [payments, allPayments, pagination.totalItems]);
-
-  // Handle filters change - trigger API call
-  useEffect(() => {
-    if (token) {
-      loadPayments({ page: 1 });
-    }
-  }, [statusFilter, methodFilter, startDate, endDate, transactionFilter]);
+  }, [token, statusFilter, methodFilter, startDate, endDate, transactionFilter]);
 
   // Server-side search keeps transactions from other pages searchable.
   useEffect(() => {
     if (!token) return;
 
-    if (!hasMountedSearchEffect.current) {
-      hasMountedSearchEffect.current = true;
-      return;
-    }
-
+    if (lastSearch.current === searchInput.trim()) return;
     const timer = window.setTimeout(() => {
+      lastSearch.current = searchInput.trim();
       loadPayments({
         page: 1,
         search: searchInput.trim() || undefined
@@ -941,7 +848,7 @@ const PaymentsPage: React.FC = () => {
     return () => window.clearTimeout(timer);
     // loadPayments intentionally reads the latest filter state from this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchInput, token]);
+  }, [searchInput, token, statusFilter, methodFilter, startDate, endDate, transactionFilter]);
 
   // Handle page change
   const handlePageChange = (page: number) => {
@@ -993,11 +900,6 @@ const PaymentsPage: React.FC = () => {
         setEndDate(value);
         break;
     }
-  };
-
-  // Apply filters
-  const applyFilters = () => {
-    loadPayments({ page: 1 });
   };
 
   // Reset filters
@@ -1157,7 +1059,6 @@ const PaymentsPage: React.FC = () => {
   // Refresh data handler
   const handleRefreshData = () => {
     loadPayments();
-    loadPaymentSummary();
   };
 
   // Handle form save
@@ -1191,59 +1092,11 @@ const PaymentsPage: React.FC = () => {
     <ProtectedModule module="payments">
       <CompanyTypeGuard>
         <SimpleLayout>
-          <Box bg={bgColor} minH="100vh" p={6}>
+          <Box bg={bgColor} minH="100vh">
             <VStack spacing={6} align="stretch">
-              {/* Summary Cards */}
-              {summary && (
-                <SimpleGrid columns={{ base: 1, md: 2, lg: 4 }} spacing={4}>
-                  <Card bg={cardBg} borderWidth="1px" borderColor={borderColor}>
-                    <CardBody>
-                      <Stat>
-                        <StatLabel>{t('payments.summary.totalPayments')}</StatLabel>
-                        <StatNumber>{summary.total_payments}</StatNumber>
-                        <StatHelpText>{t('payments.summary.currentPage')}</StatHelpText>
-                      </Stat>
-                    </CardBody>
-                  </Card>
-                  <Card bg={cardBg} borderWidth="1px" borderColor={borderColor}>
-                    <CardBody>
-                      <Stat>
-                        <StatLabel>{t('payments.summary.totalAmount')}</StatLabel>
-                        <StatNumber>{formatCurrency(summary.total_amount)}</StatNumber>
-                        <StatHelpText>{t('payments.summary.loadedRowsOnly')}</StatHelpText>
-                      </Stat>
-                    </CardBody>
-                  </Card>
-                  <Card bg={cardBg} borderWidth="1px" borderColor={borderColor}>
-                    <CardBody>
-                      <Stat>
-                        <StatLabel>{t('payments.summary.completed')}</StatLabel>
-                        <StatNumber color={statColors.green}>
-                          {formatCurrency(summary.completed_amount)}
-                        </StatNumber>
-                        <StatHelpText>{summary.completed_count} {t('payments.summary.payments')} {t('payments.summary.onCurrentPage')}</StatHelpText>
-                      </Stat>
-                    </CardBody>
-                  </Card>
-                  <Card bg={cardBg} borderWidth="1px" borderColor={borderColor}>
-                    <CardBody>
-                      <Stat>
-                        <StatLabel>{t('payments.summary.avgPaymentValue')}</StatLabel>
-                        <StatNumber>{formatCurrency(summary.avg_payment_value)}</StatNumber>
-                        <StatHelpText>{t('payments.summary.perLoadedTransaction')}</StatHelpText>
-                      </Stat>
-                    </CardBody>
-                  </Card>
-                </SimpleGrid>
-              )}
-
-              {/* Header */}
-              <Flex justify="space-between" align="center">
-                <Box>
-                  <Heading as="h1" size="xl" mb={2} color={headingColor}>Transaksi Pembayaran & Penerimaan</Heading>
-                  <Text color={textSecondary}>Pembayaran keluar, transaksi non-invoice, dan penerimaan dari penjualan</Text>
-                </Box>
-                <HStack spacing={3}>
+              <Flex justify="space-between" align="center" gap={3} wrap="wrap">
+                <Heading as="h1" size="lg" color={headingColor}>{idLocale ? 'Pembayaran & penerimaan' : 'Payments & receipts'}</Heading>
+                <Flex gap={2} wrap="wrap" sx={{'& > button': {flexShrink:0,whiteSpace:'nowrap'}}}>
                   <Button
                     leftIcon={<FiRefreshCw />}
                     variant="ghost"
@@ -1360,12 +1213,19 @@ const PaymentsPage: React.FC = () => {
                       </MenuList>
                     </Menu>
                   )}
-                </HStack>
+                </Flex>
               </Flex>
+
+              {!error && <TransactionSummary metrics={[
+                {label:idLocale?'Jumlah transaksi':'Transactions',value:loading?'…':payments.length},
+                {label:idLocale?'Uang masuk':'Money in', value:loading?'…':formatCurrency(cashFlow.incoming/100), tone:'green'},
+                {label:idLocale?'Uang keluar':'Money out', value:loading?'…':formatCurrency(cashFlow.outgoing/100),tone:'orange'},
+                {label:idLocale?'Selisih':'Net movement',value:loading?'…':(net>0?'+':'')+formatCurrency(net),tone:net<0?'orange':'blue'},
+              ]} caption={idLocale?'Halaman ini saja. Jumlah mencakup semua status. Uang masuk, keluar dan selisih hanya mencakup transaksi selesai.':'Current page only. Count includes all statuses. Cash movements include completed transactions only.'} />}
 
               {/* Search and Filters */}
               <Card bg={cardBg} borderWidth="1px" borderColor={borderColor}>
-                <CardBody>
+                <CardBody p={3}>
                   <Tabs
                     variant="soft-rounded"
                     colorScheme="blue"
@@ -1373,15 +1233,15 @@ const PaymentsPage: React.FC = () => {
                     onChange={(index) => handleFilterChange('kind', ['ALL', 'RECEIPT', 'OUTGOING', 'NON_INVOICE'][index])}
                     mb={4}
                   >
-                    <TabList gap={2} flexWrap="wrap">
-                      <Tab>Semua</Tab>
-                      <Tab>Penerimaan</Tab>
-                      <Tab>Pembayaran Keluar</Tab>
+                    <TabList gap={2} flexWrap="wrap" sx={{'& [aria-selected=true]':{bg:"blue.100",color:activeTabText}}}>
+                      <Tab>{idLocale?"Semua":"All"}</Tab>
+                      <Tab>{idLocale?"Penerimaan":"Receipts"}</Tab>
+                      <Tab>{idLocale?"Pembayaran Keluar":"Outgoing payments"}</Tab>
                       <Tab>Non-Invoice</Tab>
                     </TabList>
                   </Tabs>
-                  <HStack spacing={4} wrap="wrap">
-                    <InputGroup maxW="400px">
+                  <HStack spacing={3} wrap="wrap">
+                    <InputGroup flex="1 1 250px">
                       <InputLeftElement pointerEvents="none">
                         <FiSearch color={searchIconColor} />
                       </InputLeftElement>
@@ -1471,11 +1331,11 @@ const PaymentsPage: React.FC = () => {
                 <CardHeader>
                   <Flex justify="space-between" align="center">
                     <Heading size="md" color={headingColor}>
-                      Transaksi Pembayaran & Penerimaan ({pagination.totalItems || payments?.length || 0})
+                      {idLocale?"Daftar transaksi":"Transactions"} ({pagination.totalItems || payments?.length || 0})
                     </Heading>
                   </Flex>
                 </CardHeader>
-                <CardBody>
+                <CardBody px={2} pt={0} sx={{'th,td': {px:2,whiteSpace:'normal',overflowWrap:'anywhere'}, 'td':{fontSize:'sm'}, 'th:last-child,td:last-child':{width:'56px'}}}>
                   {loading ? (
                     <Flex justify="center" py={10}>
                       <Spinner size="lg" />

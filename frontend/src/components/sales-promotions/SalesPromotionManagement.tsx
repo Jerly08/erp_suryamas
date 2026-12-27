@@ -34,8 +34,6 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
-  NumberInput,
-  NumberInputField,
   Select,
   SimpleGrid,
   Spinner,
@@ -69,6 +67,9 @@ import {
   FiX,
 } from "react-icons/fi";
 import { useModulePermissions } from "@/hooks/usePermissions";
+import {useAuth} from "@/contexts/AuthContext";
+import contactService from "@/services/contactService";
+import salesService from "@/services/salesService";
 import ProductService, { type Product } from "@/services/productService";
 import salesPromotionService, {
   type PromotionDiscountType,
@@ -91,6 +92,8 @@ type PromotionDraft = {
   product_ids: string;
   invoice_ids: string;
   minimum_amount: string;
+  exclusive: boolean;
+  tiered: boolean;
   discount_type: PromotionDiscountType;
   discount_value: string;
   discount_display: string;
@@ -120,9 +123,9 @@ const todayInBusinessTimeZone = (date: Date = new Date()): string => {
 };
 
 const scopeLabels: Record<PromotionScope, string> = {
-  CUSTOMER: "Customer",
+  CUSTOMER: "Pelanggan",
   PRODUCT: "Produk",
-  INVOICE: "Invoice",
+  INVOICE: "Faktur",
 };
 
 const defaultDraft = (): PromotionDraft => ({
@@ -136,6 +139,8 @@ const defaultDraft = (): PromotionDraft => ({
   product_ids: "",
   invoice_ids: "",
   minimum_amount: "0",
+  exclusive: false,
+  tiered: false,
   discount_type: "PERCENTAGE",
   discount_value: "0",
   discount_display: "",
@@ -173,19 +178,9 @@ const productTargetLabel = (product: PromotionProduct): string =>
 const productSearchText = (product: PromotionProduct): string =>
   [product.code, product.sku, product.name].filter(Boolean).join(" ").toLocaleLowerCase();
 
-const parseNumberish = (value: string, type: PromotionDiscountType): number | null => {
-  const compact = value.trim().replace(/[^\d,.-]/g, "");
-  if (!compact) return null;
-
-  let normalized = compact;
-  if (compact.includes(",")) {
-    normalized = compact.replace(/\./g, "").replace(",", ".");
-  } else if (type === "NOMINAL" && /^\d{1,3}(\.\d{3})+$/.test(compact)) {
-    normalized = compact.replace(/\./g, "");
-  }
-
-  const parsed = Number(normalized);
-  return Number.isFinite(parsed) ? parsed : null;
+const parseNumberish = (value: string): number | null => {
+  const clean = value.trim().replace(",", ".");
+  return /^\d+(\.\d{1,4})?$/.test(clean) ? Number(clean) : null;
 };
 
 const parseDiscountTiers = (
@@ -195,7 +190,7 @@ const parseDiscountTiers = (
   if (!display.includes("+")) return [];
 
   return display.split("+").reduce<SalesPromotionDiscountTier[]>((tiers, entry) => {
-    const value = parseNumberish(entry, discountType);
+    const value = parseNumberish(entry);
     if (value !== null) {
       tiers.push({
         value,
@@ -232,9 +227,11 @@ const draftFromPromotion = (promotion: SalesPromotion): PromotionDraft => ({
   product_ids: promotion.product_ids.join(", "),
   invoice_ids: promotion.invoice_ids.join(", "),
   minimum_amount: String(promotion.minimum_amount || 0),
+  exclusive: !!promotion.minimum_exclusive,
+  tiered: promotion.discount_tiers.length > 1,
   discount_type: promotion.discount_type,
   discount_value: String(promotion.discount_value || 0),
-  discount_display: getTierDisplay(promotion),
+  discount_display: promotion.discount_tiers.map(t=>t.value).join(" + "),
 });
 
 const formatCurrency = (value: number): string =>
@@ -242,7 +239,7 @@ const formatCurrency = (value: number): string =>
     style: "currency",
     currency: "IDR",
     minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(value || 0);
 
 const errorMessage = (error: unknown, fallback: string): string => {
@@ -268,10 +265,11 @@ const buildPayload = (draft: PromotionDraft): SalesPromotionUpsertRequest => ({
   product_ids: draft.scopes.includes("PRODUCT") ? parseIdList(draft.product_ids) : [],
   invoice_ids: draft.scopes.includes("INVOICE") ? parseIdList(draft.invoice_ids) : [],
   minimum_amount: Number(draft.minimum_amount) || 0,
+  minimum_exclusive: draft.exclusive,
   discount_type: draft.discount_type,
-  discount_value: Number(draft.discount_value) || 0,
-  discount_display: draft.discount_display.trim() || undefined,
-  discount_tiers: parseDiscountTiers(draft.discount_display, draft.discount_type),
+  discount_value: draft.tiered ? parseDiscountTiers(draft.discount_display,draft.discount_type)[0]?.value || 0 : Number(draft.discount_value) || 0,
+  discount_display: draft.tiered ? draft.discount_display.trim() : draft.discount_type === "NOMINAL" ? formatCurrency(Number(draft.discount_value)) : undefined,
+  discount_tiers: draft.tiered ? parseDiscountTiers(draft.discount_display, draft.discount_type) : [],
 });
 
 const statusFor = (promotion: SalesPromotion): { label: string; color: string } => {
@@ -286,15 +284,245 @@ const statusFor = (promotion: SalesPromotion): { label: string; color: string } 
   return { label: "Aktif", color: "green" };
 };
 
-/**
- * Stand-alone administrative surface for maintaining commercial rules before
- * they are applied in the sales workflow.
- */
+function AmountInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [integer, fraction] = value.split(".");
+  const display =
+    (integer ? Number(integer).toLocaleString("id-ID") : "") +
+    (fraction !== undefined ? "," + fraction : "");
+  return (
+    <Input
+      inputMode="decimal"
+      placeholder="0"
+      value={display}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => {
+        const raw = e.target.value
+          .trim()
+          .replace(/^Rp\s*/i, "")
+          .replace(/\./g, "")
+          .replace(",", ".");
+        if (/^\d{0,13}(\.\d{0,2})?$/.test(raw)) onChange(raw);
+      }}
+    />
+  );
+}
+
+function TargetPicker({
+  kind,
+  value,
+  onChange,
+}: {
+  kind: "customer" | "invoice";
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const { token } = useAuth();
+  const [query, setQuery] = useState("");
+  const [choices, setChoices] = useState<{ id: number; label: string }[]>([]);
+  const [known, setKnown] = useState<Record<number, string>>({});
+  const [error, setError] = useState(false);
+  const [open, setOpen] = useState(false);
+  const ids = parseIdList(value);
+  const customer = kind === "customer";
+  const searchText = customer ? "" : query;
+  useEffect(() => {
+    let active = true;
+    if (!token) return;
+    const load = async () => {
+      if (customer) {
+        const contacts = await contactService.getContacts(token, "CUSTOMER");
+        return contacts.map((c) => ({ id: c.id, label: [c.code, c.name].filter(Boolean).join(" · ") }));
+      }
+      const result = await salesService.getSales({
+        type: "INVOICE",
+        status: "DRAFT",
+        search: searchText,
+        page: 1,
+        limit: 50,
+      });
+      return result.data
+        .filter((s) => s.status === "DRAFT")
+        .map((s) => ({
+          id: s.id,
+          label: [s.invoice_number || s.code, s.customer?.name].filter(Boolean).join(" · "),
+        }));
+    };
+    const timer = window.setTimeout(
+      () =>
+        load()
+          .then((rows) => {
+            if (!active) return;
+            setChoices(rows);
+            setError(false);
+            setKnown((prev) => ({ ...prev, ...Object.fromEntries(rows.map((r) => [r.id, r.label])) }));
+          })
+          .catch(() => {
+            if (active) setError(true);
+          }),
+      200,
+    );
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [token, customer, searchText]);
+  const available = choices
+    .filter(
+      (c) => !ids.includes(c.id) && (!customer || c.label.toLowerCase().includes(query.toLowerCase())),
+    )
+    .slice(0, 12);
+  return (
+    <FormControl
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+      }}
+    >
+      <FormLabel>
+        {customer ? "Pelanggan yang berlaku *" : "Batasi ke draf faktur tertentu (opsional)"}
+      </FormLabel>
+      <Input
+        placeholder={customer ? "Cari nama atau kode pelanggan" : "Cari kode draf atau pelanggan"}
+        value={query}
+        onFocus={() => setOpen(true)}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setOpen(true);
+          if (!customer) setChoices([]);
+        }}
+      />
+      {open && (
+        <Stack maxHeight="170px" overflowY="auto" spacing={1}>
+          {available.map((c) => (
+            <Button
+              type="button"
+              size="sm"
+              justifyContent="start"
+              variant="ghost"
+              key={c.id}
+              onClick={() => {
+                onChange([...ids, c.id].join(","));
+                setQuery("");
+                setOpen(false);
+              }}
+            >
+              {c.label}
+            </Button>
+          ))}
+          {!available.length && (
+            <Text fontSize="sm">
+              {error ? "Gagal memuat pilihan." : "Tidak ada pilihan yang cocok."}
+            </Text>
+          )}
+        </Stack>
+      )}
+      <Wrap mt={1}>
+        {ids.map((id) => (
+          <Button
+            key={id}
+            type="button"
+            size="sm"
+            rightIcon={<FiX />}
+            onClick={() => onChange(ids.filter((x) => x !== id).join(","))}
+          >
+            {known[id] || (customer ? "Pelanggan " : "Faktur ") + "#" + id}
+          </Button>
+        ))}
+      </Wrap>
+      {!customer && (
+        <FormHelperText>
+          Kosong berarti semua transaksi yang memenuhi syarat. Faktur terbit tidak berubah.
+        </FormHelperText>
+      )}
+    </FormControl>
+  );
+}
+
+function PromotionExample({ draft }: { draft: PromotionDraft }) {
+  const [sample, setSample] = useState("6000000");
+  const min = Number(draft.minimum_amount);
+  const value = Number(draft.discount_value);
+  const steps = draft.tiered
+    ? parseDiscountTiers(draft.discount_display, draft.discount_type).map((t) => t.value)
+    : [value];
+  // Calculate sequential percentage steps in cents, rounding each step half-up like the server.
+  const rows = Array.from(new Set([min, Math.round((min + 1) * 100) / 100, Number(sample)])).sort(
+    (a, b) => a - b,
+  );
+  const invalid = draft.tiered
+    ? !validTiers(draft)
+    : !(value > 0) || (draft.discount_type === "PERCENTAGE" && value > 100);
+  return (
+    <Box borderWidth="1px" p={4} rounded="lg">
+      <Heading size="sm">Simulasi promo</Heading>
+      <Text fontSize="sm" my={2}>
+        Nilai {draft.scopes.includes("PRODUCT") ? "per baris produk" : "faktur"}{" "}
+        {draft.exclusive ? "lebih dari" : "minimal"} {formatCurrency(min)}. Simulasi satu aturan sebelum
+        pajak, tanpa diskon lain, jika periode dan sasaran sesuai.
+      </Text>
+      <FormControl maxW="300px" mb={3}>
+        <FormLabel>Nilai uji (Rp)</FormLabel>
+        <AmountInput value={sample} onChange={setSample} />
+      </FormControl>
+      {invalid || !draft.minimum_amount || !Number.isFinite(min) ? (
+        <Text>Lengkapi nilai diskon dan syarat pembelian untuk melihat simulasi.</Text>
+      ) : (
+        <TableContainer>
+          <Table size="sm">
+            <Thead>
+              <Tr>
+                <Th>Nilai pembelian</Th>
+                <Th isNumeric>Diskon</Th>
+                <Th isNumeric>Setelah diskon</Th>
+              </Tr>
+            </Thead>
+            <Tbody>
+              {rows.filter(Number.isFinite).map((amount) => {
+                const cents = Math.round(amount * 100);
+                const meets = draft.exclusive
+                  ? cents > Math.round(min * 100)
+                  : cents >= Math.round(min * 100);
+                const remaining = !meets
+                  ? cents
+                  : draft.discount_type === "PERCENTAGE"
+                    ? steps.reduce(
+                        (base, pct) =>
+                          base -
+                          Number(
+                            (BigInt(base) * BigInt(Math.round(pct * 10000)) + BigInt(500000)) /
+                              BigInt(1000000),
+                          ),
+                        cents,
+                      )
+                    : Math.max(0, cents - Math.round(value * 100));
+                return (
+                  <Tr key={amount}>
+                    <Td>{formatCurrency(amount)}</Td>
+                    <Td isNumeric>{formatCurrency((cents - remaining) / 100)}</Td>
+                    <Td isNumeric fontWeight="semibold">
+                      {formatCurrency(remaining / 100)}
+                    </Td>
+                  </Tr>
+                );
+              })}
+            </Tbody>
+          </Table>
+        </TableContainer>
+      )}
+    </Box>
+  );
+}
+
+function validTiers(draft: PromotionDraft) {
+  const parts = draft.discount_display.split("+").map(parseNumberish);
+  return parts.length >= 2 && parts.every((n) => n !== null && n > 0 && n <= 100);
+}
+
 const SalesPromotionManagement: React.FC = () => {
   const permissions = useModulePermissions("sales");
   const toast = useToast();
   const formModal = useDisclosure();
   const deleteDialog = useDisclosure();
+  const errorRef=useRef<HTMLDivElement>(null);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const productPickerRef = useRef<HTMLDivElement>(null);
 
@@ -471,8 +699,10 @@ const SalesPromotionManagement: React.FC = () => {
     if (draft.scopes.includes("PRODUCT") && selectedProductIds.length === 0) {
       return "Pilih setidaknya satu produk untuk scope Produk.";
     }
+    if(draft.scopes.includes("CUSTOMER")&&!parseIdList(draft.customer_ids).length)return "Pilih pelanggan yang mendapat promosi.";
     const minimum = Number(draft.minimum_amount);
-    if (!Number.isFinite(minimum) || minimum < 0) return "Minimum pembelian harus bernilai nol atau lebih.";
+    if (!draft.minimum_amount || !Number.isFinite(minimum) || minimum < 0) return "Minimum pembelian harus bernilai nol atau lebih.";
+    if (draft.tiered) return validTiers(draft) ? null : "Masukkan setidaknya dua persentase di atas 0 sampai 100, misalnya 25 + 10 + 5.";
     const value = Number(draft.discount_value);
     if (!Number.isFinite(value) || value <= 0) return "Nilai diskon harus lebih dari nol.";
     if (draft.discount_type === "PERCENTAGE" && value > 100) {
@@ -486,6 +716,7 @@ const SalesPromotionManagement: React.FC = () => {
     const validationMessage = validateDraft();
     if (validationMessage) {
       setFormError(validationMessage);
+      requestAnimationFrame(()=>errorRef.current?.scrollIntoView({block:"nearest"}));
       return;
     }
 
@@ -509,6 +740,7 @@ const SalesPromotionManagement: React.FC = () => {
       await loadPromotions();
     } catch (error) {
       setFormError(errorMessage(error, "Sales Promotion tidak dapat disimpan."));
+      requestAnimationFrame(()=>errorRef.current?.scrollIntoView({block:"nearest"}));
     } finally {
       setSaving(false);
     }
@@ -579,11 +811,11 @@ const SalesPromotionManagement: React.FC = () => {
             <Heading size="lg">Sales Promotion</Heading>
           </HStack>
           <Text color={mutedText}>
-            Kelola promosi bertingkat, minimum pembelian, serta target customer, produk, dan invoice.
+            Atur syarat pembelian dan diskon untuk produk, pelanggan, atau faktur.
           </Text>
         </Box>
         {permissions.canCreate && (
-          <Button leftIcon={<FiPlus />} colorScheme="purple" onClick={openCreate}>
+          <Button flexShrink={0} leftIcon={<FiPlus />} colorScheme="purple" onClick={openCreate}>
             Tambah Promotion
           </Button>
         )}
@@ -643,22 +875,20 @@ const SalesPromotionManagement: React.FC = () => {
           </Flex>
         ) : (
           <TableContainer>
-            <Table size="sm">
+            <Table size="sm" sx={{"th,td":{px:2,whiteSpace:"normal",overflowWrap:"anywhere"}}}>
               <Thead bg={tableHeadBg}>
                 <Tr>
-                  <Th>Promotion</Th>
-                  <Th>Periode</Th>
-                  <Th>Scope</Th>
-                  <Th>Diskon</Th>
-                  <Th isNumeric>Minimum</Th>
+                  <Th>Promosi</Th>
+                  <Th>Cakupan</Th>
+                  <Th>Syarat & diskon</Th>
                   <Th>Status</Th>
-                  <Th textAlign="right">Aksi</Th>
+                  <Th position="sticky" right={0} bg={cardBg} textAlign="right">Aksi</Th>
                 </Tr>
               </Thead>
               <Tbody>
                 {visiblePromotions.length === 0 ? (
                   <Tr>
-                    <Td colSpan={7} py={12} textAlign="center">
+                    <Td colSpan={5} py={12} textAlign="center">
                       <FiTag size={28} color="gray" />
                       <Text mt={3} fontWeight="medium">Belum ada Sales Promotion</Text>
                       <Text color={mutedText} fontSize="sm" mt={1}>
@@ -672,29 +902,23 @@ const SalesPromotionManagement: React.FC = () => {
                     return (
                       <Tr key={promotion.id}>
                         <Td maxW="270px">
-                          <Text fontWeight="semibold" noOfLines={1}>{promotion.name}</Text>
-                          {promotion.description && <Text color={mutedText} fontSize="xs" noOfLines={1}>{promotion.description}</Text>}
+                          <Text fontWeight="semibold">{promotion.name}</Text>
+                          <Text mt={1} color={mutedText} fontSize="xs">{toDateInputValue(promotion.start_date) || "—"} s.d. {toDateInputValue(promotion.end_date) || "—"}</Text>
+                          {promotion.description && <Text color={mutedText} title={promotion.description} fontSize="xs" noOfLines={1}>{promotion.description}</Text>}
                         </Td>
-                        <Td whiteSpace="nowrap">
-                          <Text>{toDateInputValue(promotion.start_date) || "-"}</Text>
-                          <Text color={mutedText} fontSize="xs">s.d. {toDateInputValue(promotion.end_date) || "-"}</Text>
-                        </Td>
-                        <Td minW="170px">
+                        <Td>
                           <Wrap spacing={1}>
                             {promotion.scopes.length > 0 ? promotion.scopes.map((scope) => (
                               <WrapItem key={scope}><Badge colorScheme="blue">{scopeLabels[scope]}</Badge></WrapItem>
                             )) : <Text color={mutedText}>Semua transaksi</Text>}
                           </Wrap>
                         </Td>
-                        <Td minW="150px">
-                          <Text fontWeight="medium">{getTierDisplay(promotion)}</Text>
-                          <Text fontSize="xs" color={mutedText}>
-                            {promotion.discount_type === "PERCENTAGE" ? "Persentase" : "Nominal"}
-                          </Text>
+                        <Td>
+                          <Text fontSize="xs" color={mutedText} whiteSpace="nowrap">{promotion.minimum_exclusive ? ">" : "≥"} {formatCurrency(promotion.minimum_amount)}</Text>
+                          <Text fontWeight="semibold">{promotion.discount_type==="CASHBACK_IMMEDIATE" ? "Cashback " : "Diskon "}{promotion.discount_type==="PERCENTAGE" ? getTierDisplay(promotion) : formatCurrency(promotion.discount_value)}</Text>
                         </Td>
-                        <Td isNumeric whiteSpace="nowrap">{formatCurrency(promotion.minimum_amount)}</Td>
                         <Td><Badge colorScheme={status.color}>{status.label}</Badge></Td>
-                        <Td textAlign="right">
+                        <Td position="sticky" right={0} bg={cardBg} textAlign="right">
                           <HStack justify="flex-end" spacing={1}>
                             {permissions.canEdit && (
                               <Tooltip label="Ubah promotion">
@@ -731,14 +955,14 @@ const SalesPromotionManagement: React.FC = () => {
           <ModalBody pb={6}>
             <Stack spacing={5}>
               {formError && (
-                <Alert status="error" borderRadius="md">
+                <Alert ref={errorRef} status="error" borderRadius="md">
                   <AlertIcon /><AlertDescription>{formError}</AlertDescription>
                 </Alert>
               )}
 
               <SimpleGrid columns={{ base: 1, md: 2 }} spacing={4}>
                 <FormControl isRequired>
-                  <FormLabel>Nama promotion</FormLabel>
+                  <FormLabel>Nama promosi</FormLabel>
                   <Input value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} placeholder="Contoh: Diskon Model Premium Q4" />
                 </FormControl>
                 <FormControl display="flex" alignItems="center" pt={{ base: 0, md: 8 }}>
@@ -779,15 +1003,8 @@ const SalesPromotionManagement: React.FC = () => {
                 <FormHelperText>Pilih minimal satu cakupan. Anda bisa menggabungkan pelanggan dan produk tertentu.</FormHelperText>
               </FormControl>
 
-              <SimpleGrid columns={{ base: 1, md: 3 }} spacing={4}>
-                <FormControl isDisabled={!draft.scopes.includes("CUSTOMER")}>
-                  <FormLabel>ID customer</FormLabel>
-                  <Input value={draft.customer_ids} onChange={(event) => setDraft((current) => ({ ...current, customer_ids: event.target.value }))} placeholder="Contoh: 12, 35" />
-                  <FormHelperText>Pisahkan dengan koma; kosong berarti semua customer.</FormHelperText>
-                </FormControl>
-                <FormControl
-                  isDisabled={!draft.scopes.includes("PRODUCT")}
-                >
+              {draft.scopes.includes("CUSTOMER") && <TargetPicker kind="customer" value={draft.customer_ids} onChange={customer_ids=>setDraft(d=>({...d,customer_ids}))}/>}
+              {draft.scopes.includes("PRODUCT") && <FormControl>
                   <FormLabel>Produk yang berlaku{draft.scopes.includes("PRODUCT") ? " *" : ""}</FormLabel>
                   <Box ref={productPickerRef} position="relative">
                     <InputGroup>
@@ -907,48 +1124,44 @@ const SalesPromotionManagement: React.FC = () => {
                     </Wrap>
                   )}
                   <FormHelperText>
-                    Pilih setidaknya satu produk saat scope Produk aktif. Cari berdasarkan nama, kode produk, atau SKU; sistem menyimpan relasi ID internal secara otomatis.
+                    Pilih satu atau beberapa produk dari daftar.
                   </FormHelperText>
-                </FormControl>
-                <FormControl isDisabled={!draft.scopes.includes("INVOICE")}>
-                  <FormLabel>ID invoice</FormLabel>
-                  <Input value={draft.invoice_ids} onChange={(event) => setDraft((current) => ({ ...current, invoice_ids: event.target.value }))} placeholder="Opsional: 9001" />
-                  <FormHelperText>Kosong berarti seluruh invoice yang memenuhi syarat.</FormHelperText>
-                </FormControl>
-              </SimpleGrid>
-
+                </FormControl>}
+              {draft.scopes.includes("INVOICE") && <TargetPicker kind="invoice" value={draft.invoice_ids} onChange={invoice_ids=>setDraft(d=>({...d,invoice_ids}))}/>}
               <Divider />
               <Heading size="sm">Aturan diskon</Heading>
-              <SimpleGrid columns={{ base: 1, md: 3 }} spacing={4}>
+              <SimpleGrid columns={{base:1,md:2}} gap={4}>
                 <FormControl>
-                  <FormLabel>Minimum nilai pembelian</FormLabel>
-                  <NumberInput min={0} value={draft.minimum_amount} onChange={(value) => setDraft((current) => ({ ...current, minimum_amount: value }))}>
-                    <NumberInputField placeholder="0" />
-                  </NumberInput>
-                  <FormHelperText>Nilai minimum ikut mendapat promo. Untuk pembelian di atas Rp5 juta, isi 5000001.</FormHelperText>
+                  <FormLabel>Syarat pembelian</FormLabel>
+                  <Select value={draft.exclusive?"gt":"gte"} onChange={e=>setDraft({...draft,exclusive:e.target.value==="gt"})}>
+                    <option value="gte">Minimal (≥)</option>
+                    <option value="gt">Lebih dari (&gt;)</option>
+                  </Select>
                 </FormControl>
                 <FormControl>
-                  <FormLabel>Tipe diskon</FormLabel>
-                  <Select value={draft.discount_type} onChange={(event) => setDraft((current) => ({ ...current, discount_type: event.target.value as PromotionDiscountType }))}>
+                  <FormLabel>Nilai pembelian (Rp)</FormLabel>
+                  <AmountInput value={draft.minimum_amount} onChange={minimum_amount=>setDraft({...draft,minimum_amount})}/>
+                </FormControl>
+                <FormControl>
+                  <FormLabel>Jenis diskon</FormLabel>
+                  <Select value={draft.tiered?"TIERED":draft.discount_type} onChange={e=>{
+                    const type=e.target.value;
+                    setDraft({...draft,tiered:type==="TIERED",discount_type:type==="TIERED"?"PERCENTAGE":type as PromotionDiscountType,discount_value:"",discount_display:""})
+                  }}>
                     <option value="PERCENTAGE">Persentase (%)</option>
                     <option value="NOMINAL">Nominal (Rp)</option>
+                    <option value="TIERED">Persentase bertingkat</option>
+                    <option value="CASHBACK_IMMEDIATE">Cashback langsung (Rp)</option>
                   </Select>
                 </FormControl>
                 <FormControl isRequired>
-                  <FormLabel>Nilai diskon dasar</FormLabel>
-                  <NumberInput min={0} value={draft.discount_value} onChange={(value) => setDraft((current) => ({ ...current, discount_value: value }))}>
-                    <NumberInputField placeholder={draft.discount_type === "PERCENTAGE" ? "Contoh: 5" : "Contoh: 500000"} />
-                  </NumberInput>
+                  <FormLabel>{draft.tiered?"Urutan diskon (%)":draft.discount_type==="PERCENTAGE"?"Nilai diskon (%)":"Nilai diskon (Rp)"}</FormLabel>
+                  {draft.tiered ? <Input value={draft.discount_display} maxLength={120} placeholder="25 + 10 + 5" onChange={e=>setDraft({...draft,discount_display:e.target.value})}/> :
+                    draft.discount_type==="PERCENTAGE"?<Input type="number" min={0.01} max={100} step={0.01} value={draft.discount_value} onChange={e=>setDraft({...draft,discount_value:e.target.value})}/>:
+                    <AmountInput value={draft.discount_value} onChange={discount_value=>setDraft({...draft,discount_value})}/>}
                 </FormControl>
               </SimpleGrid>
-
-              <FormControl>
-                <FormLabel>Display diskon bertingkat</FormLabel>
-                <Input value={draft.discount_display} onChange={(event) => setDraft((current) => ({ ...current, discount_display: event.target.value }))} placeholder={draft.discount_type === "PERCENTAGE" ? "Contoh: 25 + 10 + 5" : "Contoh: 500000 + 250000"} />
-                <FormHelperText>
-                  Ditampilkan sebagai teks di sales, misalnya “25 + 10 + 5”. Nilai ini disimpan sekaligus sebagai tier diskon bila memakai tanda +.
-                </FormHelperText>
-              </FormControl>
+              <PromotionExample draft={draft}/>
             </Stack>
           </ModalBody>
           <ModalFooter>
